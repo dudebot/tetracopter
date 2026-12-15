@@ -1,16 +1,23 @@
 {
   "name": "tetracopter",
   "version": "1.0.0",
-  "description": "Physics simulator and controller for tetrahedral multirotor drone with reversible motors",
+  "description": "Rigid-body simulator showing why four rotors cannot control six degrees of freedom, and what can",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy": "npm run build && cd dist && git init && git add . && git commit -m 'Deploy' && git remote add origin https://github.com/dudebot/tetracopter.git && git push -f origin HEAD:gh-pages && cd .. && rm -rf dist/.git"
+    "deploy": "npm run build && cd dist && git init && git add . && git commit -m 'Deploy' && git remote add origin https://github.com/dudebot/tetracopter.git && git push -f origin HEAD:gh-pages && cd .. && rm -rf dist/.git",
+    "analyze": "tsx scripts/analyze.ts",
+    "verify": "tsx scripts/verify.ts",
+    "typecheck": "tsc --noEmit",
+    "docs": "tsx scripts/gen-docs.ts",
+    "smoke": "node scripts/smoke.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.160.0",
+    "playwright": "^1.66.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.3.3",
     "vite": "^5.0.0"
   },

@@ -135,7 +135,7 @@ export class Quaternion {
 
     /**
      * Quaternion multiplication: this ⊗ q
-     * Result represents rotation by this followed by rotation by q
+     * As a rotation of vectors, the product applies q first and then this.
      */
     multiply(q: Quaternion): Quaternion {
         return new Quaternion(
@@ -201,31 +201,20 @@ export class Quaternion {
     }
 
     /**
-     * Integrate quaternion using angular velocity (body frame)
-     * q_dot = 0.5 * q ⊗ (0, ω)
+     * Advance the orientation by a body-frame angular velocity held constant
+     * over dt: q <- q ⊗ exp(ω dt / 2). This is exact for constant ω, so the
+     * attitude stays meaningful even when the craft is spinning fast.
      * @param omega Angular velocity in body frame [rad/s]
      * @param dt Time step [s]
      */
     integrate(omega: { x: number; y: number; z: number }, dt: number): this {
-        // Create pure quaternion from angular velocity
-        const omegaQ = new Quaternion(0, omega.x, omega.y, omega.z);
-
-        // q_dot = 0.5 * q ⊗ omega_q
-        const qDot = this.multiply(omegaQ);
-        qDot.w *= 0.5;
-        qDot.x *= 0.5;
-        qDot.y *= 0.5;
-        qDot.z *= 0.5;
-
-        // Integrate: q = q + q_dot * dt
-        this.w += qDot.w * dt;
-        this.x += qDot.x * dt;
-        this.y += qDot.y * dt;
-        this.z += qDot.z * dt;
-
-        // Renormalize to prevent drift
+        const rate = Math.sqrt(omega.x * omega.x + omega.y * omega.y + omega.z * omega.z);
+        const half = 0.5 * rate * dt;
+        // sin(half)/rate, with the small-angle limit dt/2
+        const k = rate > 1e-12 ? Math.sin(half) / rate : 0.5 * dt;
+        const step = new Quaternion(Math.cos(half), omega.x * k, omega.y * k, omega.z * k);
+        this.multiplyInPlace(step);
         this.normalize();
-
         return this;
     }
 

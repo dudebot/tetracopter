@@ -1,593 +1,594 @@
 import { Scene } from './visualization/Scene';
-import { DroneModel } from './visualization/DroneModel';
-import { TetraDrone } from './physics/TetraDrone';
-import { DroneState } from './physics/DroneState';
+import { DroneModel, Trail } from './visualization/DroneModel';
 import { Vector3 } from './math/vector3';
-import { Quaternion } from './math/quaternion';
-import { AttitudeController } from './control/AttitudeController';
-import { PositionController } from './control/PositionController';
-import * as Constants from './physics/constants';
+import { CONFIGS, findConfig } from './vehicle/configs';
+import { AllocationAnalysis, analyseAllocation, WRENCH_LABELS } from './vehicle/allocation';
+import { capabilitySentences, formatCondition, formatDirection, WRENCH_DIMENSION } from './vehicle/describe';
+import { applyRotorOverride, ROTOR_OVERRIDES, RotorOverride, VehicleConfig } from './vehicle/types';
+import { ControlModeId, GROUND_HEIGHT, MODES, NO_INPUT, PilotInput, Simulation, TIME_STEP } from './sim/Simulation';
+import { BalanceDesign, designBalance } from './sim/balance';
+import { PROBE, ProbeResult, ProbeRun, Verdict, VERDICT_LABEL } from './sim/probe';
+import { COMMAND_KEYS, CommandId, FLIGHT_KEYS, KEY_MAP } from './ui/keys';
 
-/**
- * Control mode enum
- *
- * SPINNING_HOVER: Symmetric handedness [1,1,1,1], accepts spin, attitude+position control
- * POSITION_ATTITUDE: Symmetric handedness, position-only control, lets attitude evolve
- * ALTERNATING_HOVER: Alternating handedness [1,-1,-1,1], full attitude+position control (stable, oscillatory)
- */
-enum ControlMode {
-    MANUAL = 'manual',
-    ATTITUDE = 'attitude',
-    POSITION = 'position',
-    HOVER = 'hover',
-    SPINNING_HOVER = 'spinning_hover',      // Symmetric handedness, accepts spin
-    POSITION_ATTITUDE = 'position_attitude', // Symmetric handedness, position-only (was ORBIT_HOVER)
-    ALTERNATING_HOVER = 'alternating_hover'  // Alternating handedness, full control
+/** Most simulation steps taken per rendered frame; beyond this the simulation runs slow rather than stalling the page. */
+const MAX_STEPS_PER_FRAME = 120;
+
+/** Simulation steps of a background shove test run per slice, so the page keeps drawing while it runs. */
+const PROBE_SLICE = 800;
+
+/** Rotation per controller update (radians) beyond which the display warns that the time step is too coarse. */
+const COARSE_STEP_ANGLE = 0.5;
+
+const VERDICT_CLASS: Record<Verdict, string> = {
+    'holds': 'good',
+    'position-only': 'warn',
+    'fails': 'warn',
+    'unstable': 'bad',
+};
+
+const COMMAND_BUTTONS: { command: CommandId; label: string }[] = [
+    { command: 'reset', label: 'Reset' },
+    { command: 'kick', label: 'Shove' },
+    { command: 'retarget', label: 'Hold here' },
+    { command: 'pause', label: 'Pause' },
+];
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] {
+    const e = document.createElement(tag);
+    if (className) e.className = className;
+    if (text) e.textContent = text;
+    return e;
 }
 
-/**
- * Main application class
- */
-class TetraCopterApp {
-    private scene!: Scene;
-    private drone!: TetraDrone;
-    private droneModel!: DroneModel;
+function byId(id: string): HTMLElement {
+    const e = document.getElementById(id);
+    if (!e) throw new Error(`missing #${id}`);
+    return e;
+}
 
-    // Controllers
-    private attitudeController!: AttitudeController;
-    private positionController!: PositionController;
-    private controlMode: ControlMode = ControlMode.SPINNING_HOVER;  // Start in spinning hover mode
+const fmt = (x: number, digits = 2) => (Math.abs(x) < 0.5 * 10 ** -digits ? 0 : x).toFixed(digits);
 
-    // Spinning reference frame tracking
-    private spinningReferenceAngle: number = 0;  // Current angle of the spinning reference
-    private estimatedSpinRate: number = 0;       // Estimated spin rate from thrust
+class App {
+    private scene = new Scene();
+    private trail = new Trail();
+    private model!: DroneModel;
+    private ghost!: DroneModel;
 
-    // Simulation state
-    private isRunning = true;
-    private isPaused = false;
-    private lastTime = 0;
-    private simulationTime = 0;
-    private frameCount = 0;
-    private fps = 0;
-    private lastFpsUpdate = 0;
+    private baseConfig: VehicleConfig = CONFIGS[0];
+    private override: RotorOverride = 'as-designed';
+    private modeId: ControlModeId = MODES[0].id;
+    private config!: VehicleConfig;
+    private sim!: Simulation;
+    private analysis!: AllocationAnalysis;
 
-    // UI elements
-    private uiElements!: {
-        position: HTMLElement;
-        velocity: HTMLElement;
-        orientation: HTMLElement;
-        angularVel: HTMLElement;
-        motorSliders: HTMLInputElement[];
-        motorValues: HTMLElement[];
-        modeIndicator: HTMLElement;
-        hoverBtn: HTMLElement;
-        manualBtn: HTMLElement;
-        posAttBtn: HTMLElement;
-    };
+    private analysisCache = new Map<string, AllocationAnalysis>();
+    private probeCache = new Map<string, ProbeResult>();
+    private balanceCache = new Map<string, BalanceDesign>();
+    private probeQueue: { config: VehicleConfig; key: string; mode: ControlModeId; balance: BalanceDesign }[] = [];
+    private probeTimer = 0;
+    private probeRun: { key: string; run: ProbeRun } | null = null;
 
-    // Motor control - single input per motor
-    private motorThrusts = [0, 0, 0, 0];
+    private held = new Set<string>();
+    private paused = false;
+    private following = true;
+    private showTrail = true;
+    private lastFrame = 0;
+    private accumulator = 0;
+    private frame = 0;
 
-    // Track if user is currently dragging a slider
-    private sliderBeingDragged: number | null = null;
+    private rotorRows: { row: HTMLElement; slider: HTMLInputElement; value: HTMLElement; state: HTMLElement }[] = [];
+    private liveCells: Record<string, HTMLElement> = {};
+    private wrenchCells: HTMLElement[][] = [];
+    private pauseButton!: HTMLButtonElement;
 
     constructor() {
-        this.initPhysics();
-        this.initControllers();
-        this.initVisualization();
-        this.initUI();
-        this.initEventHandlers();
-        this.animate();
-    }
-
-    private initPhysics(): void {
-        // Create initial state (start 4m above ground)
-        const initialState = new DroneState(
-            new Vector3(0, 0, 4),
-            Vector3.zero(),
-            Quaternion.identity(),
-            Vector3.zero()
-        );
-
-        // Create drone with default parameters
-        this.drone = new TetraDrone(initialState);
-    }
-
-    private initControllers(): void {
-        // Attitude controller - high damping to reduce oscillation
-        this.attitudeController = new AttitudeController(
-            new Vector3(4, 4, 4),   // Kp - proportional
-            new Vector3(3, 3, 3)    // Kd - derivative (more damping!)
-        );
-
-        // Position controller - also more damping
-        this.positionController = new PositionController(
-            Constants.DRONE_MASS,
-            new Vector3(3, 3, 5),   // Kp - position
-            new Vector3(4, 4, 5)    // Kd - damping (higher than Kp for stability)
-        );
-
-        // Default target: hover at starting position
-        this.positionController.setTargetPosition(new Vector3(0, 0, 3));
-        this.attitudeController.setTargetOrientation(Quaternion.identity());
-    }
-
-    private initVisualization(): void {
-        // Create Three.js scene
-        this.scene = new Scene();
-
-        // Create drone model
-        this.droneModel = new DroneModel(this.drone);
-        this.scene.add(this.droneModel);
-
-        // Set camera to look at drone
-        this.scene.setCameraTarget(0, 0, 2);
-        this.scene.setCameraPosition(8, 8, 6);
-    }
-
-    private initUI(): void {
-        this.uiElements = {
-            position: document.getElementById('position')!,
-            velocity: document.getElementById('velocity')!,
-            orientation: document.getElementById('orientation')!,
-            angularVel: document.getElementById('angularVel')!,
-            motorSliders: [],
-            motorValues: [],
-            modeIndicator: document.getElementById('currentMode')!,
-            hoverBtn: document.getElementById('hoverBtn')!,
-            manualBtn: document.getElementById('manualBtn')!,
-            posAttBtn: document.getElementById('posAttBtn')!
+        this.scene.add(this.trail.line);
+        this.scene.setCameraTarget(0, 0, 3);
+        this.scene.setCameraPosition(-7, -3.5, 6);
+        this.readHash();
+        this.buildStaticUi();
+        this.selectVehicle(this.baseConfig, this.override, false);
+        this.bindKeys();
+        requestAnimationFrame(t => this.animate(t));
+        // A handle for automated checks; the page itself does not use it.
+        (window as unknown as { tetracopter: unknown }).tetracopter = {
+            state: () => ({
+                vehicle: this.baseConfig.id,
+                rotorType: this.override,
+                mode: this.modeId,
+                time: this.sim.time,
+                positionError: this.sim.positionError(),
+                attitudeError: this.sim.attitudeError(),
+                spinRate: this.sim.spinRate(),
+                position: this.sim.position.toArray(),
+                target: this.sim.targetPosition.toArray(),
+                commands: [...this.sim.commands],
+                rank: this.analysis.rank,
+                paused: this.paused,
+            }),
         };
+    }
 
-        // Initialize motor controls
-        for (let i = 1; i <= 4; i++) {
-            const slider = document.getElementById(`motor${i}`) as HTMLInputElement;
-            const value = document.getElementById(`motor${i}val`) as HTMLElement;
-            const motorIndex = i - 1;
+    // ------------------------------------------------------------ selection
 
-            this.uiElements.motorSliders.push(slider);
-            this.uiElements.motorValues.push(value);
+    private variantKey(base: VehicleConfig, override: RotorOverride): string {
+        return `${base.id}|${override}`;
+    }
 
-            // Track when user starts dragging
-            slider.addEventListener('mousedown', () => {
-                this.sliderBeingDragged = motorIndex;
-            });
+    private analysisFor(base: VehicleConfig, override: RotorOverride): AllocationAnalysis {
+        const key = this.variantKey(base, override);
+        let a = this.analysisCache.get(key);
+        if (!a) {
+            a = analyseAllocation(applyRotorOverride(base, override));
+            this.analysisCache.set(key, a);
+        }
+        return a;
+    }
 
-            slider.addEventListener('touchstart', () => {
-                this.sliderBeingDragged = motorIndex;
-            });
+    private balanceFor(base: VehicleConfig, override: RotorOverride): BalanceDesign {
+        const key = this.variantKey(base, override);
+        let b = this.balanceCache.get(key);
+        if (!b) {
+            b = designBalance(applyRotorOverride(base, override));
+            this.balanceCache.set(key, b);
+        }
+        return b;
+    }
 
-            // Track when user stops dragging
-            slider.addEventListener('mouseup', () => {
-                this.sliderBeingDragged = null;
-            });
+    private readHash(): void {
+        const params = new URLSearchParams(location.hash.slice(1));
+        const base = findConfig(params.get('v') || '');
+        if (base) this.baseConfig = base;
+        const override = ROTOR_OVERRIDES.find(o => o.id === params.get('r'));
+        if (override) this.override = override.id;
+        const mode = MODES.find(m => m.id === params.get('m'));
+        if (mode) this.modeId = mode.id;
+    }
 
-            slider.addEventListener('touchend', () => {
-                this.sliderBeingDragged = null;
-            });
+    private writeHash(): void {
+        const params = new URLSearchParams({ v: this.baseConfig.id, r: this.override, m: this.modeId });
+        history.replaceState(null, '', `#${params.toString()}`);
+    }
 
-            // Apply slider value while dragging
-            slider.addEventListener('input', () => {
-                const thrust = parseFloat(slider.value);
-                this.motorThrusts[motorIndex] = thrust;
-                value.textContent = thrust.toFixed(1);
+    private selectVehicle(base: VehicleConfig, override: RotorOverride, updateHash = true): void {
+        this.baseConfig = base;
+        this.override = override;
+        this.config = applyRotorOverride(base, override);
+        this.analysis = this.analysisFor(base, override);
+        const balance = this.balanceFor(base, override);
+        // A mode that does not exist for this vehicle falls back to the first one.
+        if (this.modeId === 'balance' && !balance.available) this.modeId = MODES[0].id;
+        this.sim = new Simulation(this.config, this.modeId, balance);
 
-                // Always apply motor input when user drags (override controller momentarily)
-                this.drone.setMotorInputs(this.motorThrusts);
-            });
+        this.model?.dispose();
+        this.ghost?.dispose();
+        this.model = new DroneModel(this.config);
+        this.ghost = new DroneModel(this.config, true);
+        this.scene.add(this.ghost);
+        this.scene.add(this.model);
+        this.trail.clear();
+        this.accumulator = 0;
+
+        this.buildRotorRows();
+        this.renderAnalysis();
+        this.queueProbes();
+        this.renderChoices();
+        this.renderExplanation();
+        if (updateHash) this.writeHash();
+    }
+
+    private selectMode(mode: ControlModeId): void {
+        if (mode === 'balance' && !this.sim.balance.available) return;
+        if (mode === 'manual' && this.modeId !== 'manual') {
+            // Hand over smoothly: start from whatever the controller was commanding.
+            this.sim.manualCommands = [...this.sim.commands];
+        }
+        this.modeId = mode;
+        this.sim.mode = mode;
+        this.rotorRows.forEach(r => { r.slider.disabled = mode !== 'manual'; });
+        this.queueProbes();
+        byId('rotorHint').textContent = mode === 'manual' ? '(drag to set)' : '(set by the controller)';
+        this.renderChoices();
+        this.renderExplanation();
+        this.writeHash();
+    }
+
+    // ---------------------------------------------------------------- probes
+
+    private probeKey(base: VehicleConfig, override: RotorOverride, mode: ControlModeId): string {
+        return `${this.variantKey(base, override)}|${mode}`;
+    }
+
+    /** The controller whose shove-test verdict the vehicle list shows: the selected one, unless that is manual. */
+    private badgeMode(): ControlModeId {
+        return this.modeId === 'manual' ? MODES[0].id : this.modeId;
+    }
+
+    /** Queue the shove tests the UI wants, current vehicle first. They run a slice at a time between frames. */
+    private queueProbes(): void {
+        const wanted: { base: VehicleConfig; mode: ControlModeId }[] = [];
+        for (const m of MODES) if (m.id !== 'manual') wanted.push({ base: this.baseConfig, mode: m.id });
+        for (const base of CONFIGS) if (base !== this.baseConfig) wanted.push({ base, mode: this.badgeMode() });
+        this.probeQueue = wanted
+            .map(w => ({
+                config: applyRotorOverride(w.base, this.override),
+                key: this.probeKey(w.base, this.override, w.mode),
+                mode: w.mode,
+                balance: this.balanceFor(w.base, this.override),
+            }))
+            .filter(w => !this.probeCache.has(w.key) && (w.mode !== 'balance' || w.balance.available));
+        this.pumpProbes();
+    }
+
+    private pumpProbes(): void {
+        if (this.probeTimer) return;
+        if (!this.probeRun) {
+            const job = this.probeQueue.shift();
+            if (!job) return;
+            if (this.probeCache.has(job.key)) { this.pumpProbes(); return; }
+            this.probeRun = { key: job.key, run: new ProbeRun(job.config, job.mode, job.balance) };
+        }
+        this.probeTimer = window.setTimeout(() => {
+            this.probeTimer = 0;
+            const current = this.probeRun;
+            if (current) {
+                const result = current.run.advance(PROBE_SLICE);
+                if (result) {
+                    this.probeCache.set(current.key, result);
+                    this.probeRun = null;
+                    this.renderChoices();
+                    this.renderExplanation();
+                }
+            }
+            this.pumpProbes();
+        }, 0);
+    }
+
+    // -------------------------------------------------------------- static UI
+
+    private buildStaticUi(): void {
+        byId('lesson').textContent =
+            `A rigid body has ${WRENCH_DIMENSION} degrees of freedom. To hold both position and attitude a craft must be ` +
+            `able to push and twist in ${WRENCH_DIMENSION} independent ways. Pick a vehicle and see whether it can.`;
+
+        const overrides = byId('overrides');
+        for (const o of ROTOR_OVERRIDES) {
+            const b = el('button', '', o.label);
+            b.dataset.override = o.id;
+            b.addEventListener('click', () => this.selectVehicle(this.baseConfig, o.id));
+            overrides.appendChild(b);
         }
 
-        // Also handle mouse leaving the slider while dragging
-        document.addEventListener('mouseup', () => {
-            this.sliderBeingDragged = null;
+        const commands = byId('commands');
+        for (const c of COMMAND_BUTTONS) {
+            const b = el('button', '', c.label);
+            b.dataset.command = c.command;
+            b.addEventListener('click', () => { this.runCommand(c.command); b.blur(); });
+            commands.appendChild(b);
+            if (c.command === 'pause') this.pauseButton = b;
+        }
+
+        const keymap = byId('keymap');
+        for (const k of KEY_MAP) {
+            const tr = el('tr');
+            tr.append(el('td', '', k.keys), el('td', '', k.action));
+            keymap.appendChild(tr);
+        }
+
+        const live = byId('live');
+        const rows: [string, string][] = [
+            ['positionError', 'Distance from target'],
+            ['attitudeError', 'Angle off target attitude'],
+            ['spin', 'Spin rate'],
+            ['shortfall', 'Wrench not delivered'],
+            ['time', 'Time'],
+        ];
+        for (const [key, label] of rows) {
+            const tr = el('tr');
+            const value = el('td');
+            tr.append(el('td', '', label), value);
+            live.appendChild(tr);
+            this.liveCells[key] = value;
+        }
+
+        const wrench = byId('wrench');
+        const head = el('tr');
+        head.append(el('th', '', ''), el('th', '', 'asked'), el('th', '', 'delivered'), el('th', '', 'missing'));
+        wrench.appendChild(head);
+        WRENCH_LABELS.forEach((label, i) => {
+            const tr = el('tr');
+            const cells = [el('td'), el('td'), el('td')];
+            tr.append(el('td', '', `${label} (${i < 3 ? 'N' : 'N·m'})`), ...cells);
+            wrench.appendChild(tr);
+            this.wrenchCells.push(cells);
         });
     }
 
-    private initEventHandlers(): void {
-        // Reset button
-        document.getElementById('resetBtn')?.addEventListener('click', () => {
-            this.reset();
-        });
-
-        // Hover button
-        document.getElementById('hoverBtn')?.addEventListener('click', () => {
-            this.enableHoverMode();
-        });
-
-        // Manual button - now "Stable" mode with alternating handedness
-        document.getElementById('manualBtn')?.addEventListener('click', () => {
-            this.enableAlternatingMode();
-        });
-
-        // Position+Attitude button (was Orbit)
-        document.getElementById('posAttBtn')?.addEventListener('click', () => {
-            this.enablePositionAttitudeMode();
-        });
-
-        // Keyboard controls
-        document.addEventListener('keydown', (e) => {
-            switch (e.key) {
-                case ' ':
-                    this.isPaused = !this.isPaused;
-                    break;
-                case 'r':
-                case 'R':
-                    this.reset();
-                    break;
-                case 't':
-                case 'T':
-                    this.droneModel.toggleThrust();
-                    break;
-                case 'l':
-                case 'L':
-                    this.droneModel.toggleTrail();
-                    break;
-                case 'c':
-                case 'C':
-                    this.droneModel.clearTrail();
-                    break;
-                case 'h':
-                case 'H':
-                    this.enableHoverMode();
-                    break;
-                case 'm':
-                case 'M':
-                case 's':
-                case 'S':
-                    this.enableAlternatingMode();
-                    break;
-                case 'p':
-                case 'P':
-                    this.enablePositionAttitudeMode();
-                    break;
-                // Arrow keys to nudge target position
-                case 'ArrowUp':
-                    this.nudgeTarget(0.5, 0, 0);
-                    break;
-                case 'ArrowDown':
-                    this.nudgeTarget(-0.5, 0, 0);
-                    break;
-                case 'ArrowLeft':
-                    this.nudgeTarget(0, 0.5, 0);
-                    break;
-                case 'ArrowRight':
-                    this.nudgeTarget(0, -0.5, 0);
-                    break;
-                case 'PageUp':
-                    this.nudgeTarget(0, 0, 0.5);
-                    break;
-                case 'PageDown':
-                    this.nudgeTarget(0, 0, -0.5);
-                    break;
-            }
-        });
+    private verdictChip(result: ProbeResult | undefined): HTMLElement {
+        if (!result) return el('span', 'chip', 'testing…');
+        return el('span', `chip ${VERDICT_CLASS[result.verdict]}`, VERDICT_LABEL[result.verdict]);
     }
 
-    private animate(time: number = 0): void {
-        if (!this.isRunning) return;
-
-        requestAnimationFrame((t) => this.animate(t));
-
-        // Calculate delta time
-        const dt = this.lastTime ? (time - this.lastTime) / 1000 : 0;
-        this.lastTime = time;
-
-        // Update FPS counter
-        this.frameCount++;
-        if (time - this.lastFpsUpdate > 1000) {
-            this.fps = this.frameCount;
-            this.frameCount = 0;
-            this.lastFpsUpdate = time;
+    /** Vehicle, rotor-type and controller pickers, with their computed badges. */
+    private renderChoices(): void {
+        const vehicles = byId('vehicles');
+        vehicles.replaceChildren();
+        for (const base of CONFIGS) {
+            const a = this.analysisFor(base, this.override);
+            const b = el('button', base === this.baseConfig ? 'active' : '');
+            b.dataset.vehicle = base.id;
+            const badges = el('span');
+            const badgeMode = this.badgeMode();
+            const noBalance = badgeMode === 'balance' && !this.balanceFor(base, this.override).available;
+            badges.append(
+                el('span', `chip ${a.rank === WRENCH_DIMENSION ? 'good' : 'bad'}`, `rank ${a.rank}/${WRENCH_DIMENSION}`),
+                ' ',
+                noBalance ? el('span', 'chip', 'not available') : this.verdictChip(this.probeCache.get(this.probeKey(base, this.override, badgeMode))),
+            );
+            b.append(el('span', '', base.name), badges);
+            b.title = `Badges: rank of the allocation matrix, and the shove-test verdict under "${MODES.find(m => m.id === badgeMode)!.name}"`;
+            b.addEventListener('click', () => { this.selectVehicle(base, this.override); b.blur(); });
+            vehicles.appendChild(b);
         }
 
-        // Update physics (multiple substeps for stability)
-        if (!this.isPaused && dt > 0 && dt < 0.1) {
-            const substeps = 10;  // More substeps for controller stability
-            const subDt = Math.min(dt / substeps, Constants.MAX_TIME_STEP);
+        byId('overrides').querySelectorAll('button').forEach(b => {
+            b.classList.toggle('active', b.dataset.override === this.override);
+        });
 
-            for (let i = 0; i < substeps; i++) {
-                // Run controller if not in manual mode
-                if (this.controlMode !== ControlMode.MANUAL) {
-                    this.runController();
-                }
+        const modes = byId('modes');
+        modes.replaceChildren();
+        for (const m of MODES) {
+            const b = el('button', m.id === this.modeId ? 'active' : '');
+            b.dataset.mode = m.id;
+            b.append(el('span', '', m.name));
+            const unavailable = m.id === 'balance' && !this.sim.balance.available;
+            if (unavailable) {
+                b.append(el('span', 'chip', 'not available'));
+                b.disabled = true;
+                b.title = this.sim.balance.reason;
+            } else if (m.id !== 'manual') {
+                b.append(this.verdictChip(this.probeCache.get(this.probeKey(this.baseConfig, this.override, m.id))));
+            }
+            b.addEventListener('click', () => { this.selectMode(m.id); b.blur(); });
+            modes.appendChild(b);
+        }
+    }
 
-                this.drone.step(subDt);
-                this.simulationTime += subDt;
+    private renderExplanation(): void {
+        const box = byId('explain');
+        box.replaceChildren();
+        box.append(el('p', '', this.config.description));
+        for (const s of capabilitySentences(this.analysis)) box.append(el('p', '', s));
 
-                // Check for ground collision - clamp to ground instead of crashing
-                if (this.drone.state.position.z < 0.1) {
-                    this.drone.state.position.z = 0.1;
-                    // Zero out downward velocity
-                    if (this.drone.state.velocity.z < 0) {
-                        this.drone.state.velocity.z = 0;
-                    }
-                }
+        const mode = MODES.find(m => m.id === this.modeId)!;
+        const modeLine = el('p', 'dim', `${mode.name}: ${mode.description}`);
+        box.append(modeLine);
+
+        if (this.modeId !== 'manual') {
+            const result = this.probeCache.get(this.probeKey(this.baseConfig, this.override, this.modeId));
+            const verdict = el('div');
+            verdict.id = 'verdict';
+            if (result) {
+                verdict.className = VERDICT_CLASS[result.verdict];
+                const title = el('strong', VERDICT_CLASS[result.verdict], VERDICT_LABEL[result.verdict]);
+                verdict.append(title, ` in the shove test. ${result.summary}`);
+            } else {
+                verdict.textContent = 'Running the shove test…';
+            }
+            box.append(verdict);
+        }
+        if (!this.sim.balance.available) {
+            const balanceMode = MODES.find(m => m.id === 'balance')!;
+            box.append(el('p', 'dim', `${balanceMode.name} is not available here. ${this.sim.balance.reason}`));
+        }
+    }
+
+    private renderAnalysis(): void {
+        const a = this.analysis;
+        byId('matrixSize').textContent = `${a.matrix.length} × ${a.rotorCount}`;
+
+        const matrix = byId('matrix');
+        matrix.replaceChildren();
+        const head = el('tr');
+        head.append(el('th'));
+        for (const r of this.config.rotors) head.append(el('th', '', r.label));
+        matrix.appendChild(head);
+        a.matrix.forEach((row, i) => {
+            const tr = el('tr');
+            tr.append(el('td', '', WRENCH_LABELS[i]));
+            for (const x of row) tr.append(el('td', Math.abs(x) < 5e-4 ? 'zero' : '', fmt(x, 2)));
+            matrix.appendChild(tr);
+        });
+
+        const facts = byId('facts');
+        facts.replaceChildren();
+        const fact = (label: string, value: string, cls = '') => {
+            const tr = el('tr');
+            tr.append(el('td', '', label), el('td', cls, value));
+            facts.appendChild(tr);
+        };
+        fact('Rank', `${a.rank} of ${WRENCH_DIMENSION}`, a.rank === WRENCH_DIMENSION ? 'good' : 'bad');
+        fact('Singular values', a.singularValues.map(s => fmt(s, 2)).join('  '));
+        fact('Condition number', formatCondition(a.conditionNumber));
+        fact('Rotors', `${a.reversibleCount} reversible, ${a.oneWayCount} one-way`);
+        fact('Every direction reachable', a.omnidirectional ? 'yes' : 'no', a.omnidirectional ? 'good' : 'bad');
+        fact('Rests upright', a.restsUpright ? 'yes' : 'no', a.restsUpright ? 'good' : 'bad');
+        fact('Full authority in', `${a.authoritySamples} of ${a.samples} orientations`,
+            a.authoritySamples === a.samples ? 'good' : a.authoritySamples > 0 ? 'warn' : 'bad');
+        if (a.constraints.length === 0) {
+            fact('Fixed at zero', 'nothing', 'good');
+        } else {
+            a.constraints.forEach((v, i) => fact(i === 0 ? 'Fixed at zero' : '', formatDirection(v), 'bad'));
+        }
+
+        const axes = byId('axes');
+        axes.replaceChildren();
+        for (const sign of ['+', '−'] as const) {
+            for (const axis of a.axes) {
+                const ok = sign === '+' ? axis.plus : axis.minus;
+                const cell = el('div', ok ? 'yes' : 'no', `${sign}${axis.label}`);
+                cell.title = `${sign}${axis.label} on its own: ${ok ? 'reachable' : 'not reachable'}`;
+                axes.appendChild(cell);
             }
         }
+    }
 
-        // Update visualization
-        this.droneModel.update();
-        this.updateUI();
+    private buildRotorRows(): void {
+        const box = byId('rotors');
+        box.replaceChildren();
+        this.rotorRows = this.config.rotors.map((rotor, i) => {
+            const row = el('div', 'rotor');
+            const slider = el('input');
+            slider.type = 'range';
+            slider.min = String(this.sim.allocator.lower[i]);
+            slider.max = String(this.sim.allocator.upper[i]);
+            slider.step = '0.1';
+            slider.value = '0';
+            slider.disabled = this.modeId !== 'manual';
+            slider.addEventListener('input', () => { this.sim.manualCommands[i] = parseFloat(slider.value); });
+            const value = el('span', 'value');
+            const state = el('span', 'state');
+            row.append(el('span', '', rotor.label), slider, value, state);
+            row.title = `${rotor.reversible ? 'reversible' : 'one-way'}, spin ${rotor.spin > 0 ? '+' : '−'}`;
+            box.appendChild(row);
+            return { row, slider, value, state };
+        });
+        byId('rotorHint').textContent = this.modeId === 'manual' ? '(drag to set)' : '(set by the controller)';
+    }
 
-        // Update camera to follow drone (optional)
-        const dronePos = this.drone.state.position;
-        if (dronePos.magnitude() > 20) {
-            this.scene.setCameraTarget(dronePos.x, dronePos.y, dronePos.z);
+    // ------------------------------------------------------------- commands
+
+    private runCommand(command: CommandId): void {
+        switch (command) {
+            case 'reset':
+                this.sim.reset();
+                this.trail.clear();
+                this.paused = false;
+                break;
+            case 'kick':
+                this.sim.kick(new Vector3(...PROBE.kickVelocity), new Vector3(...PROBE.kickSpin));
+                break;
+            case 'retarget':
+                this.sim.retarget();
+                break;
+            case 'pause':
+                this.paused = !this.paused;
+                break;
+            case 'thrust':
+                this.model.showThrust = !this.model.showThrust;
+                break;
+            case 'trail':
+                this.showTrail = !this.showTrail;
+                this.trail.line.visible = this.showTrail;
+                this.trail.clear();
+                break;
+            case 'follow':
+                this.following = !this.following;
+                break;
+        }
+        this.pauseButton.textContent = this.paused ? 'Resume' : 'Pause';
+        this.pauseButton.classList.toggle('active', this.paused);
+    }
+
+    private bindKeys(): void {
+        const flightCodes = new Set(FLIGHT_KEYS.flatMap(k => k.codes));
+        window.addEventListener('keydown', e => {
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (flightCodes.has(e.code)) {
+                this.held.add(e.code);
+                e.preventDefault();
+                return;
+            }
+            const command = COMMAND_KEYS.find(k => k.code === e.code);
+            if (command && !e.repeat) {
+                this.runCommand(command.command);
+                e.preventDefault();
+            }
+        });
+        window.addEventListener('keyup', e => this.held.delete(e.code));
+        window.addEventListener('blur', () => this.held.clear());
+    }
+
+    private pilotInput(): PilotInput {
+        if (this.held.size === 0) return NO_INPUT;
+        const input = { ...NO_INPUT };
+        for (const key of FLIGHT_KEYS) {
+            if (key.codes.some(code => this.held.has(code))) input[key.axis] += key.sign;
+        }
+        return input;
+    }
+
+    // ----------------------------------------------------------------- loop
+
+    private animate(time: number): void {
+        requestAnimationFrame(t => this.animate(t));
+        const elapsed = this.lastFrame ? Math.min((time - this.lastFrame) / 1000, 0.1) : 0;
+        this.lastFrame = time;
+
+        if (!this.paused) {
+            this.accumulator += elapsed;
+            const input = this.pilotInput();
+            let steps = 0;
+            while (this.accumulator >= TIME_STEP && steps < MAX_STEPS_PER_FRAME) {
+                this.sim.step(input);
+                this.accumulator -= TIME_STEP;
+                steps++;
+            }
+            if (steps === MAX_STEPS_PER_FRAME) this.accumulator = 0;
+            if (this.showTrail && steps > 0) this.trail.push(this.sim.position);
         }
 
-        // Render
+        const limit = this.sim.allocator.limitState(this.sim.commands);
+        this.model.setPose(this.sim.position, this.sim.orientation);
+        this.model.setThrusts(this.sim.commands, limit.map(s => s === 'max' || s === 'min'));
+        this.ghost.setPose(this.sim.targetPosition, this.sim.targetOrientation);
+        if (this.following) this.scene.follow(this.sim.position.x, this.sim.position.y, this.sim.position.z, 0.08);
+
+        if (this.frame++ % 3 === 0) this.renderLive(limit);
         this.scene.update();
         this.scene.render();
     }
 
-    /**
-     * Run the active controller and apply motor commands
-     */
-    private runController(): void {
-        // If user is dragging a slider, don't run controller (let them override)
-        if (this.sliderBeingDragged !== null) {
-            return;
+    private renderLive(limit: string[]): void {
+        const sim = this.sim;
+        const spin = sim.spinRate();
+        this.liveCells.positionError.textContent = `${fmt(sim.positionError(), 3)} m`;
+        this.liveCells.attitudeError.textContent = `${fmt((sim.attitudeError() * 180) / Math.PI, 1)}°`;
+        this.liveCells.spin.textContent = `${fmt(spin, 2)} rad/s`;
+        const shortfall = sim.wrenchShortfall();
+        this.liveCells.shortfall.textContent = fmt(shortfall, 3);
+        this.liveCells.shortfall.className = shortfall > 1e-3 ? 'bad' : 'good';
+        this.liveCells.time.textContent = `${fmt(sim.time, 1)} s${this.paused ? ' (paused)' : ''}`;
+
+        const turnPerStep = spin * TIME_STEP;
+        const onFloor = sim.position.z <= GROUND_HEIGHT;
+        byId('warning').textContent = turnPerStep > COARSE_STEP_ANGLE
+            ? `Turning ${fmt((turnPerStep * 180) / Math.PI, 0)}° between controller updates: from here on the numbers say more about the time step than about the craft.`
+            : onFloor ? 'On the floor.' : '';
+
+        for (let i = 0; i < WRENCH_DIMENSION; i++) {
+            const asked = sim.requestedWrench[i], got = sim.achievedWrench[i];
+            const missing = asked - got;
+            const cells = this.wrenchCells[i];
+            cells[0].textContent = fmt(asked, 2);
+            cells[1].textContent = fmt(got, 2);
+            cells[2].textContent = fmt(missing, 2);
+            cells[2].className = Math.abs(missing) > 5e-3 ? 'short' : '';
         }
 
-        const state = this.drone.state;
-
-        if (this.controlMode === ControlMode.SPINNING_HOVER) {
-            // SPINNING HOVER MODE: Accept the spin, track a rotating reference frame
-
-            // Position control: compute desired force
-            const desiredForceWorld = this.positionController.computeDesiredForce(state);
-            const desiredForceBody = state.worldToBody(desiredForceWorld);
-
-            // Estimate the yaw torque that will be induced by current thrust
-            // With symmetric handedness, thrust creates unavoidable yaw torque
-            const allocation = this.drone.getAllocation();
-            const totalThrust = desiredForceBody.magnitude();
-            const yawTorque = allocation.getHoverYawTorque(totalThrust);
-
-            // Estimate spin rate: τ = I * dω/dt
-            // At quasi-steady state, integrate to track accumulated spin
-            const Izz = Constants.DRONE_INERTIA.get(2, 2);
-            const angularAccel = yawTorque / Izz;
-
-            // Instead of fighting the spin, track the actual current yaw
-            // The target orientation should match the drone's current yaw, but keep upright
-            const currentEuler = state.getEulerAngles();
-
-            // Target: upright (roll=0, pitch=0) but match current yaw
-            // This way we're not fighting the yaw, only stabilizing roll/pitch
-            const targetOrientation = Quaternion.fromEuler(0, 0, currentEuler.yaw);
-            this.attitudeController.setTargetOrientation(targetOrientation);
-
-            // Attitude control: compute torque to stabilize roll/pitch only
-            const desiredTorque = this.attitudeController.computeTorque(state);
-
-            // Zero out yaw torque request - we're accepting whatever yaw happens
-            desiredTorque.z = 0;
-
-            // Apply through allocation matrix
-            this.drone.setMotorInputsFromWrench(desiredForceBody, desiredTorque);
-            this.updateMotorUI();
-
-        } else if (this.controlMode === ControlMode.HOVER || this.controlMode === ControlMode.POSITION) {
-            // Original hover mode (will be unstable with symmetric handedness)
-            const desiredForceWorld = this.positionController.computeDesiredForce(state);
-            const desiredForceBody = state.worldToBody(desiredForceWorld);
-
-            this.attitudeController.setTargetOrientation(Quaternion.identity());
-            const desiredTorque = this.attitudeController.computeTorque(state);
-
-            this.drone.setMotorInputsFromWrench(desiredForceBody, desiredTorque);
-            this.updateMotorUI();
-
-        } else if (this.controlMode === ControlMode.ATTITUDE) {
-            // Attitude-only mode: fixed upward thrust + attitude control
-            const hoverForce = Constants.DRONE_MASS * Math.abs(Constants.GRAVITY.z);
-            const bodyForce = new Vector3(0, 0, hoverForce / Math.sqrt(3));
-
-            const desiredTorque = this.attitudeController.computeTorque(state);
-
-            this.drone.setMotorInputsFromWrench(bodyForce, desiredTorque);
-            this.updateMotorUI();
-
-        } else if (this.controlMode === ControlMode.POSITION_ATTITUDE) {
-            // POSITION+ATTITUDE MODE: Position-only control, let attitude evolve naturally
-            // With symmetric handedness, any force creates torque - we just accept it
-            // This should create the "orbit dance" as position and attitude interact
-
-            // Position control (world frame) - same as spinning hover
-            const desiredForceWorld = this.positionController.computeDesiredForce(state);
-            const desiredForceBody = state.worldToBody(desiredForceWorld);
-
-            // DON'T try to control attitude at all - let the coupled torque do what it will
-            // The torque will be τ = k * F (from the allocation matrix)
-            // Request zero torque - the allocation will give us what it can
-            const zeroTorque = Vector3.zero();
-
-            this.drone.setMotorInputsFromWrench(desiredForceBody, zeroTorque);
-            this.updateMotorUI();
-
-        } else if (this.controlMode === ControlMode.ALTERNATING_HOVER) {
-            // ALTERNATING HOVER MODE: Full position + attitude control with alternating handedness
-            // With alternating [1,-1,-1,1] handedness, torque can cancel out during hover
-            // This gives more stable, oscillatory behavior
-
-            // Position control
-            const desiredForceWorld = this.positionController.computeDesiredForce(state);
-            const desiredForceBody = state.worldToBody(desiredForceWorld);
-
-            // Full attitude control - try to maintain upright orientation
-            this.attitudeController.setTargetOrientation(Quaternion.identity());
-            const desiredTorque = this.attitudeController.computeTorque(state);
-
-            this.drone.setMotorInputsFromWrench(desiredForceBody, desiredTorque);
-            this.updateMotorUI();
-        }
-    }
-
-    private updateMotorUI(): void {
-        const thrusts = this.drone.state.motorThrusts;
-        thrusts.forEach((thrust, i) => {
-            // Don't update slider if user is currently dragging it
-            if (this.sliderBeingDragged !== i) {
-                this.uiElements.motorSliders[i].value = thrust.toString();
-                this.uiElements.motorValues[i].textContent = thrust.toFixed(1);
-            }
+        this.rotorRows.forEach((r, i) => {
+            const u = sim.commands[i];
+            if (this.modeId !== 'manual') r.slider.value = String(u);
+            r.value.textContent = `${fmt(u, 1)} N`;
+            const s = limit[i];
+            r.state.textContent = s === 'max' ? 'AT MAX' : s === 'min' ? 'AT MIN' : s === 'floor' ? 'at zero' : '';
+            r.row.className = `rotor${s === 'max' || s === 'min' ? ' limit' : s === 'floor' ? ' floor' : ''}`;
         });
-    }
-
-    private updateModeUI(): void {
-        // Update mode indicator text
-        const modeNames: Record<ControlMode, string> = {
-            [ControlMode.MANUAL]: 'Manual',
-            [ControlMode.ATTITUDE]: 'Attitude',
-            [ControlMode.POSITION]: 'Position',
-            [ControlMode.HOVER]: 'Hover',
-            [ControlMode.SPINNING_HOVER]: 'Hover',
-            [ControlMode.POSITION_ATTITUDE]: 'Pos+Att',
-            [ControlMode.ALTERNATING_HOVER]: 'Stable'
-        };
-        this.uiElements.modeIndicator.textContent = modeNames[this.controlMode];
-
-        // Update button active states
-        const isHoverMode = this.controlMode === ControlMode.HOVER ||
-                           this.controlMode === ControlMode.SPINNING_HOVER ||
-                           this.controlMode === ControlMode.POSITION;
-        const isAlternatingMode = this.controlMode === ControlMode.ALTERNATING_HOVER;
-        const isPosAttMode = this.controlMode === ControlMode.POSITION_ATTITUDE;
-
-        this.uiElements.hoverBtn.classList.toggle('active', isHoverMode);
-        this.uiElements.manualBtn.classList.toggle('active', isAlternatingMode);
-        this.uiElements.posAttBtn.classList.toggle('active', isPosAttMode);
-    }
-
-    private updateUI(): void {
-        const state = this.drone.state;
-
-        // Update state display
-        this.uiElements.position.textContent = `${state.position.x.toFixed(2)}, ${state.position.y.toFixed(2)}, ${state.position.z.toFixed(2)}`;
-        this.uiElements.velocity.textContent = `${state.velocity.x.toFixed(2)}, ${state.velocity.y.toFixed(2)}, ${state.velocity.z.toFixed(2)}`;
-        this.uiElements.orientation.textContent = `${state.orientation.w.toFixed(2)}, ${state.orientation.x.toFixed(2)}, ${state.orientation.y.toFixed(2)}, ${state.orientation.z.toFixed(2)}`;
-        this.uiElements.angularVel.textContent = `${state.angularVelocity.x.toFixed(2)}, ${state.angularVelocity.y.toFixed(2)}, ${state.angularVelocity.z.toFixed(2)}`;
-    }
-
-    private reset(): void {
-        // Reset drone state (position, velocity, orientation, angular velocity)
-        this.drone.reset(
-            new Vector3(0, 0, 3),
-            Vector3.zero(),
-            Quaternion.identity(),
-            Vector3.zero()
-        );
-
-        // Reset spinning reference tracking
-        this.spinningReferenceAngle = 0;
-        this.estimatedSpinRate = 0;
-
-        // Reset motor values
-        this.motorThrusts.fill(0);
-        this.drone.setMotorInputs(this.motorThrusts);
-
-        // Reset UI sliders
-        this.uiElements.motorSliders.forEach((slider, i) => {
-            slider.value = '0';
-            this.uiElements.motorValues[i].textContent = '0.0';
-        });
-
-        // Reset controller targets
-        this.positionController.setTargetPosition(new Vector3(0, 0, 3));
-        this.attitudeController.setTargetOrientation(Quaternion.identity());
-
-        // Clear trail
-        this.droneModel.clearTrail();
-
-        // Reset simulation time
-        this.simulationTime = 0;
-        this.isPaused = false;
-
-        // Keep current mode, don't change it
-        console.log('Reset - physics state cleared');
-    }
-
-    private enableHoverMode(): void {
-        // HOVER MODE: Symmetric handedness, accepts spin
-        // Set symmetric handedness [1,1,1,1]
-        this.drone.getAllocation().setHandedness(true);
-
-        // Set target to current position (or slightly above if near ground)
-        const currentPos = this.drone.state.position;
-        const targetZ = Math.max(currentPos.z, 1.0);
-        this.positionController.setTargetPosition(new Vector3(currentPos.x, currentPos.y, targetZ));
-
-        this.controlMode = ControlMode.SPINNING_HOVER;
-        this.updateModeUI();
-        console.log(`Hover mode (symmetric handedness, spin-accepting). Target: (${currentPos.x.toFixed(2)}, ${currentPos.y.toFixed(2)}, ${targetZ.toFixed(2)})`);
-    }
-
-    private enableAlternatingMode(): void {
-        // STABLE/ALTERNATING MODE: Alternating handedness, full attitude+position control
-        // Set alternating handedness [1,-1,-1,1]
-        this.drone.getAllocation().setHandedness(false);
-
-        // Set target to current position (or slightly above if near ground)
-        const currentPos = this.drone.state.position;
-        const targetZ = Math.max(currentPos.z, 1.0);
-        this.positionController.setTargetPosition(new Vector3(currentPos.x, currentPos.y, targetZ));
-
-        // Set target orientation to identity (upright)
-        this.attitudeController.setTargetOrientation(Quaternion.identity());
-
-        this.controlMode = ControlMode.ALTERNATING_HOVER;
-        this.updateModeUI();
-        console.log(`Stable mode (alternating handedness, full control). Target: (${currentPos.x.toFixed(2)}, ${currentPos.y.toFixed(2)}, ${targetZ.toFixed(2)})`);
-    }
-
-    private enablePositionAttitudeMode(): void {
-        // POSITION+ATTITUDE MODE: Symmetric handedness, position-only control
-        // Set symmetric handedness [1,1,1,1]
-        this.drone.getAllocation().setHandedness(true);
-
-        // Set target to current position (or slightly above if near ground)
-        const currentPos = this.drone.state.position;
-        const targetZ = Math.max(currentPos.z, 1.0);
-        this.positionController.setTargetPosition(new Vector3(currentPos.x, currentPos.y, targetZ));
-
-        // Set target orientation to identity (upright)
-        this.attitudeController.setTargetOrientation(Quaternion.identity());
-
-        this.controlMode = ControlMode.POSITION_ATTITUDE;
-        this.updateModeUI();
-        console.log(`Pos+Att mode (symmetric handedness, position-only). Target: (${currentPos.x.toFixed(2)}, ${currentPos.y.toFixed(2)}, ${targetZ.toFixed(2)})`);
-    }
-
-    private nudgeTarget(dx: number, dy: number, dz: number): void {
-        if (this.controlMode === ControlMode.HOVER ||
-            this.controlMode === ControlMode.POSITION ||
-            this.controlMode === ControlMode.SPINNING_HOVER ||
-            this.controlMode === ControlMode.POSITION_ATTITUDE ||
-            this.controlMode === ControlMode.ALTERNATING_HOVER) {
-            const current = this.positionController.getTargetPosition();
-            const newTarget = new Vector3(
-                current.x + dx,
-                current.y + dy,
-                Math.max(0.5, current.z + dz)  // Don't go below 0.5m
-            );
-            this.positionController.setTargetPosition(newTarget);
-            console.log(`Target moved to: (${newTarget.x.toFixed(2)}, ${newTarget.y.toFixed(2)}, ${newTarget.z.toFixed(2)})`);
-        }
-    }
-
-    public destroy(): void {
-        this.isRunning = false;
-        this.droneModel.dispose();
-        this.scene.dispose();
     }
 }
 
-// Start application when DOM is ready
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-        new TetraCopterApp();
-    });
+    document.addEventListener('DOMContentLoaded', () => new App());
 } else {
-    new TetraCopterApp();
+    new App();
 }

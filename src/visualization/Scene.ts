@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 /**
  * Three.js scene setup and management
@@ -62,7 +62,7 @@ export class Scene {
         this.controls.enableDamping = true;
         this.controls.dampingFactor = 0.05;
         this.controls.minDistance = 1;
-        this.controls.maxDistance = 50;
+        this.controls.maxDistance = 80;
         this.controls.target.set(0, 0, 1);
 
         // Set up for Z-up (camera up is already set)
@@ -118,15 +118,6 @@ export class Scene {
         const axesHelper = new THREE.AxesHelper(5);
         this.scene.add(axesHelper);
 
-        // Add some reference spheres at different heights
-        const refGeometry = new THREE.SphereGeometry(0.1);
-        const refMaterial = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
-
-        for (let z = 1; z <= 5; z++) {
-            const sphere = new THREE.Mesh(refGeometry, refMaterial);
-            sphere.position.set(0, 0, z);
-            this.scene.add(sphere);
-        }
     }
 
     private handleResize(): void {
@@ -175,6 +166,14 @@ export class Scene {
     setCameraTarget(x: number, y: number, z: number): void {
         this.controls.target.set(x, y, z);
         this.controls.update();
+    }
+
+    /** Slide the camera and its target together so the view follows a moving point. */
+    follow(x: number, y: number, z: number, blend: number): void {
+        const t = this.controls.target;
+        const dx = (x - t.x) * blend, dy = (y - t.y) * blend, dz = (z - t.z) * blend;
+        t.set(t.x + dx, t.y + dy, t.z + dz);
+        this.camera.position.set(this.camera.position.x + dx, this.camera.position.y + dy, this.camera.position.z + dz);
     }
 
     /**

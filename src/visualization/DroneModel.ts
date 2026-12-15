@@ -1,306 +1,142 @@
 import * as THREE from 'three';
-import { TetraDrone } from '../physics/TetraDrone';
-import { Vector3 } from '../math/vector3';
+import { VehicleConfig } from '../vehicle/types';
+import { buildAllocationMatrix } from '../vehicle/allocation';
+
+const SPIN_COLOURS = { 1: 0xff8a3d, [-1]: 0x3db8ff } as Record<number, number>;
+const REVERSE_COLOUR = 0xff3df2;
+const SATURATED_COLOUR = 0xff2b2b;
+const Z = new THREE.Vector3(0, 0, 1);
+
+/** Metres of arrow per newton of thrust. */
+const ARROW_SCALE = 0.12;
 
 /**
- * Three.js visualization model for the tetrahedral drone
+ * Draws any vehicle from its rotor list: the frame, a disc per rotor lying
+ * in the rotor's plane, a nose marker along body +x, and one arrow per
+ * rotor showing the force it is applying to the craft.
  */
 export class DroneModel extends THREE.Group {
-    private drone: TetraDrone;
+    private arrows: THREE.ArrowHelper[] = [];
+    private discs: THREE.Mesh[] = [];
+    private hubs: THREE.Vector3[] = [];
+    private axes: THREE.Vector3[] = [];
+    private disposables: { dispose(): void }[] = [];
+    showThrust = true;
 
-    // Mesh components
-    private motorMeshes: THREE.Mesh[] = [];
-    private armLines!: THREE.LineSegments;
-    private centerSphere!: THREE.Mesh;
-    private thrustArrows: THREE.ArrowHelper[] = [];
-
-    // Colors
-    private readonly motorColors = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00];
-    private readonly armColor = 0xcccccc;
-    private readonly centerColor = 0xffffff;
-
-    // Visualization options
-    public showThrust = true;
-    public showTrail = false;
-    private trail: THREE.Points | null = null;
-    private trailPositions!: Float32Array;
-    private trailIndex = 0;
-    private readonly maxTrailPoints = 500;
-
-    constructor(drone: TetraDrone) {
+    constructor(config: VehicleConfig, ghost = false) {
         super();
-        this.drone = drone;
-        this.createGeometry();
-        this.castShadow = true;
-        this.receiveShadow = false;
-    }
+        const opacity = ghost ? 0.25 : 1;
+        const track = <T extends { dispose(): void }>(x: T): T => { this.disposables.push(x); return x; };
 
-    private createGeometry(): void {
-        const geometry = this.drone.getGeometry();
+        // Frame
+        const points: number[] = [];
+        for (const [a, b] of config.frame) points.push(...a, ...b);
+        const frameGeometry = track(new THREE.BufferGeometry());
+        frameGeometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+        const frameMaterial = track(new THREE.LineBasicMaterial({ color: ghost ? 0x66ff99 : 0xcccccc, transparent: ghost, opacity }));
+        this.add(new THREE.LineSegments(frameGeometry, frameMaterial));
 
-        // Create center sphere
-        const centerGeometry = new THREE.SphereGeometry(0.05);
-        const centerMaterial = new THREE.MeshPhongMaterial({
-            color: this.centerColor,
-            emissive: this.centerColor,
-            emissiveIntensity: 0.2
-        });
-        this.centerSphere = new THREE.Mesh(centerGeometry, centerMaterial);
-        this.centerSphere.castShadow = true;
-        this.add(this.centerSphere);
-
-        // Create motor spheres
-        const motorGeometry = new THREE.ConeGeometry(0.1, 0.2, 8);
-        motorGeometry.rotateX(Math.PI); // Point cones downward
-
-        for (let i = 0; i < 4; i++) {
-            const material = new THREE.MeshPhongMaterial({
-                color: this.motorColors[i],
-                emissive: this.motorColors[i],
-                emissiveIntensity: 0.1
-            });
-
-            const mesh = new THREE.Mesh(motorGeometry, material);
-            const pos = geometry.getMotorPosition(i);
-            mesh.position.set(pos.x, pos.y, pos.z);
-            mesh.castShadow = true;
-
-            // Orient cone along thrust axis
-            const axis = geometry.getThrustAxis(i);
-            const up = new THREE.Vector3(0, 0, 1);
-            const quaternion = new THREE.Quaternion();
-            quaternion.setFromUnitVectors(up, new THREE.Vector3(axis.x, axis.y, axis.z));
-            mesh.setRotationFromQuaternion(quaternion);
-
-            this.motorMeshes.push(mesh);
-            this.add(mesh);
+        // Nose marker: body +x is "forward".
+        const nose = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 0), 0.9, ghost ? 0x66ff99 : 0xffffff, 0.25, 0.12);
+        if (ghost) {
+            for (const m of [nose.line.material, nose.cone.material] as THREE.Material[]) { m.transparent = true; m.opacity = 0.5; }
         }
+        this.add(nose);
+        if (ghost) return;
 
-        // Create arm lines (tetrahedron edges)
-        const edges = geometry.getEdges();
-        const linePositions: number[] = [];
+        const centre = new THREE.Mesh(track(new THREE.SphereGeometry(0.07)), track(new THREE.MeshPhongMaterial({ color: 0xffffff })));
+        this.add(centre);
 
-        for (const [i, j] of edges) {
-            const p1 = geometry.getMotorPosition(i);
-            const p2 = geometry.getMotorPosition(j);
-            linePositions.push(p1.x, p1.y, p1.z);
-            linePositions.push(p2.x, p2.y, p2.z);
-        }
+        // Thrust axes come from the allocation matrix so the picture cannot disagree with the physics.
+        const A = buildAllocationMatrix(config);
+        const discGeometry = track(new THREE.CylinderGeometry(0.28, 0.28, 0.03, 24));
+        discGeometry.rotateX(Math.PI / 2); // cylinder axis -> z
+        const ringGeometry = track(new THREE.TorusGeometry(0.3, 0.02, 8, 32));
+        config.rotors.forEach((rotor, i) => {
+            const hub = new THREE.Vector3(...rotor.position);
+            const axis = new THREE.Vector3(A[0][i], A[1][i], A[2][i]);
+            this.hubs.push(hub);
+            this.axes.push(axis);
+            const turn = new THREE.Quaternion().setFromUnitVectors(Z, axis);
 
-        const lineGeometry = new THREE.BufferGeometry();
-        lineGeometry.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
+            const material = track(new THREE.MeshPhongMaterial({
+                color: SPIN_COLOURS[rotor.spin], emissive: SPIN_COLOURS[rotor.spin], emissiveIntensity: 0.15,
+                transparent: true, opacity: 0.75, side: THREE.DoubleSide,
+            }));
+            const disc = new THREE.Mesh(discGeometry, material);
+            disc.position.copy(hub);
+            disc.quaternion.copy(turn);
+            this.discs.push(disc);
+            this.add(disc);
 
-        const lineMaterial = new THREE.LineBasicMaterial({
-            color: this.armColor,
-            linewidth: 2
-        });
+            // Reversible rotors get a white rim, one-way rotors a dark one.
+            const rim = new THREE.Mesh(ringGeometry, track(new THREE.MeshBasicMaterial({ color: rotor.reversible ? 0xffffff : 0x555555 })));
+            rim.position.copy(hub);
+            rim.quaternion.copy(turn);
+            this.add(rim);
 
-        this.armLines = new THREE.LineSegments(lineGeometry, lineMaterial);
-        this.add(this.armLines);
-
-        // Create thrust visualization arrows
-        for (let i = 0; i < 4; i++) {
-            const dir = new THREE.Vector3(0, 0, 1);
-            const origin = new THREE.Vector3(0, 0, 0);
-            const arrow = new THREE.ArrowHelper(dir, origin, 1, this.motorColors[i], 0.3, 0.2);
+            const arrow = new THREE.ArrowHelper(axis, hub, 0.01, SPIN_COLOURS[rotor.spin], 0.2, 0.12);
             arrow.visible = false;
-            this.thrustArrows.push(arrow);
+            this.arrows.push(arrow);
             this.add(arrow);
-        }
-
-        // Initialize trail
-        this.initTrail();
-    }
-
-    private initTrail(): void {
-        // Create trail point cloud
-        this.trailPositions = new Float32Array(this.maxTrailPoints * 3);
-        const trailGeometry = new THREE.BufferGeometry();
-        trailGeometry.setAttribute('position', new THREE.BufferAttribute(this.trailPositions, 3));
-
-        const trailMaterial = new THREE.PointsMaterial({
-            color: 0x00ffff,
-            size: 0.05,
-            sizeAttenuation: true,
-            transparent: true,
-            opacity: 0.6
         });
-
-        this.trail = new THREE.Points(trailGeometry, trailMaterial);
-        this.trail.visible = false;
-
-        // Add to parent scene, not to drone group
-        if (this.parent) {
-            this.parent.add(this.trail);
-        }
     }
 
-    /**
-     * Update the visual model from physics state
-     */
-    update(): void {
-        const state = this.drone.state;
-
-        // Update position
-        this.position.set(
-            state.position.x,
-            state.position.y,
-            state.position.z
-        );
-
-        // Update orientation
-        const q = state.orientation;
+    setPose(position: { x: number; y: number; z: number }, q: { w: number; x: number; y: number; z: number }): void {
+        this.position.set(position.x, position.y, position.z);
         this.quaternion.set(q.x, q.y, q.z, q.w);
-
-        // Update thrust arrows
-        if (this.showThrust) {
-            this.updateThrustArrows();
-        }
-
-        // Update trail
-        if (this.showTrail && this.trail) {
-            this.updateTrail();
-        }
-
-        // Update motor glow based on thrust
-        this.updateMotorGlow();
     }
 
-    private updateThrustArrows(): void {
-        const geometry = this.drone.getGeometry();
-
-        for (let i = 0; i < 4; i++) {
-            const arrow = this.thrustArrows[i];
-            const thrust = this.drone.state.motorThrusts[i];
-
-            if (Math.abs(thrust) > 0.01) {
-                const motorPos = geometry.getMotorPosition(i);
-                const thrustAxis = geometry.getThrustAxis(i);
-
-                // Position arrow at motor
-                arrow.position.set(motorPos.x, motorPos.y, motorPos.z);
-
-                // Set direction (opposite of thrust axis for visual clarity)
-                const dir = new THREE.Vector3(
-                    -thrustAxis.x * Math.sign(thrust),
-                    -thrustAxis.y * Math.sign(thrust),
-                    -thrustAxis.z * Math.sign(thrust)
-                );
-                arrow.setDirection(dir);
-
-                // Set length proportional to thrust magnitude
-                arrow.setLength(Math.abs(thrust) * 0.3, Math.abs(thrust) * 0.1, Math.abs(thrust) * 0.05);
-
-                // Set color based on thrust direction
-                arrow.setColor(thrust > 0 ? this.motorColors[i] : 0xff00ff);
-
-                arrow.visible = true;
-            } else {
-                arrow.visible = false;
-            }
-        }
-    }
-
-    private updateMotorGlow(): void {
-        for (let i = 0; i < 4; i++) {
-            const thrust = Math.abs(this.drone.state.motorThrusts[i]);
-            const material = this.motorMeshes[i].material as THREE.MeshPhongMaterial;
-
-            // Update emissive intensity based on thrust
-            material.emissiveIntensity = Math.min(0.1 + thrust * 0.1, 1.0);
-        }
-    }
-
-    private updateTrail(): void {
-        if (!this.trail) return;
-
-        // Add current position to trail
-        const pos = this.drone.state.position;
-        const idx = this.trailIndex * 3;
-        this.trailPositions[idx] = pos.x;
-        this.trailPositions[idx + 1] = pos.y;
-        this.trailPositions[idx + 2] = pos.z;
-
-        // Update index
-        this.trailIndex = (this.trailIndex + 1) % this.maxTrailPoints;
-
-        // Update geometry
-        const geometry = this.trail.geometry;
-        geometry.attributes.position.needsUpdate = true;
-        geometry.computeBoundingSphere();
-
-        this.trail.visible = true;
-    }
-
-    /**
-     * Toggle thrust visualization
-     */
-    toggleThrust(): void {
-        this.showThrust = !this.showThrust;
-        this.thrustArrows.forEach(arrow => {
-            arrow.visible = this.showThrust && arrow.visible;
+    /** Arrows point the way each rotor is pushing the craft. */
+    setThrusts(commands: number[], atLimit: boolean[]): void {
+        this.arrows.forEach((arrow, i) => {
+            const u = commands[i];
+            const length = Math.abs(u) * ARROW_SCALE;
+            if (!this.showThrust || length < 0.02) { arrow.visible = false; return; }
+            arrow.visible = true;
+            arrow.setDirection(u >= 0 ? this.axes[i] : this.axes[i].clone().negate());
+            arrow.setLength(length, Math.min(0.2, length * 0.5), Math.min(0.12, length * 0.3));
+            arrow.setColor(atLimit[i] ? SATURATED_COLOUR : u >= 0 ? 0xffe14d : REVERSE_COLOUR);
+            (this.discs[i].material as THREE.MeshPhongMaterial).emissiveIntensity = 0.15 + Math.min(0.85, Math.abs(u) * 0.06);
         });
     }
 
-    /**
-     * Toggle trail visualization
-     */
-    toggleTrail(): void {
-        this.showTrail = !this.showTrail;
-        if (this.trail) {
-            this.trail.visible = this.showTrail;
-        }
-    }
-
-    /**
-     * Clear trail
-     */
-    clearTrail(): void {
-        this.trailPositions.fill(0);
-        this.trailIndex = 0;
-        if (this.trail) {
-            this.trail.geometry.attributes.position.needsUpdate = true;
-        }
-    }
-
-    /**
-     * Set motor color
-     */
-    setMotorColor(index: number, color: number): void {
-        if (index >= 0 && index < 4) {
-            const material = this.motorMeshes[index].material as THREE.MeshPhongMaterial;
-            material.color.setHex(color);
-            material.emissive.setHex(color);
-        }
-    }
-
-    /**
-     * Dispose of all resources
-     */
     dispose(): void {
-        // Dispose geometries and materials
-        this.motorMeshes.forEach(mesh => {
-            mesh.geometry.dispose();
-            (mesh.material as THREE.Material).dispose();
-        });
+        for (const d of this.disposables) d.dispose();
+        for (const a of this.arrows) a.dispose();
+        this.removeFromParent();
+    }
+}
 
-        this.centerSphere.geometry.dispose();
-        (this.centerSphere.material as THREE.Material).dispose();
+/** A fading line through the craft's recent positions. */
+export class Trail {
+    readonly line: THREE.Line;
+    private positions: Float32Array;
+    private count = 0;
+    private readonly capacity = 2000;
 
-        this.armLines.geometry.dispose();
-        (this.armLines.material as THREE.Material).dispose();
+    constructor() {
+        this.positions = new Float32Array(this.capacity * 3);
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+        geometry.setDrawRange(0, 0);
+        this.line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.7 }));
+        this.line.frustumCulled = false;
+    }
 
-        if (this.trail) {
-            this.trail.geometry.dispose();
-            (this.trail.material as THREE.Material).dispose();
-            if (this.trail.parent) {
-                this.trail.parent.remove(this.trail);
-            }
+    push(p: { x: number; y: number; z: number }): void {
+        if (this.count === this.capacity) {
+            this.positions.copyWithin(0, 3);
+            this.count--;
         }
+        this.positions.set([p.x, p.y, p.z], this.count * 3);
+        this.count++;
+        this.line.geometry.attributes.position.needsUpdate = true;
+        this.line.geometry.setDrawRange(0, this.count);
+    }
 
-        // Remove from parent
-        if (this.parent) {
-            this.parent.remove(this);
-        }
+    clear(): void {
+        this.count = 0;
+        this.line.geometry.setDrawRange(0, 0);
     }
 }
