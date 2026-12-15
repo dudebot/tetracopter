@@ -102,12 +102,13 @@ function cubeTangentRotors(): Rotor[] {
     return rotors;
 }
 
-// ------------------------------------------------------- one-way rotor layouts
+// ------------------------------------------------------- searched layouts
 //
 // The axes of these two layouts were found by scripts/design-search.ts
-// (seeded, reproducible). They are plain data like every other layout.
+// (seeded, reproducible), which looks for layouts that work with one-way
+// rotors. They are plain data like every other layout.
 
-/** Seven one-way rotors on a regular heptagon in the body xy-plane. */
+/** Seven rotors on a regular heptagon in the body xy-plane. */
 const SEVEN_AXES: Triple[] = [
     [0.5128, -0.8569, 0.0526],
     [-0.3769, -0.0334, 0.9256],
@@ -137,7 +138,7 @@ function sevenRotors(): Rotor[] {
 }
 
 /**
- * Eight one-way rotors at the corners of the cube, each thrusting along a
+ * Eight rotors at the corners of the cube, each thrusting along a
  * face diagonal perpendicular to its own radius.
  */
 const EIGHT: { corner: Triple; axis: Triple }[] = [
@@ -167,8 +168,8 @@ export const CONFIGS: VehicleConfig[] = [
         id: 'tetra-same',
         name: 'Tetrahedron, same spin',
         description:
-            'The original idea: a rotor at each vertex of a tetrahedron, thrusting straight out from the centre. ' +
-            'All four rotors have the same handedness.',
+            'The original idea: a rotor at each vertex of a tetrahedron, thrusting straight out from the centre, ' +
+            'every rotor built with the same handedness.',
         rotors: tetraRotors([1, 1, 1, 1]),
         frame: TETRA_FRAME,
         ...BODY,
@@ -177,7 +178,7 @@ export const CONFIGS: VehicleConfig[] = [
         id: 'tetra-alternating',
         name: 'Tetrahedron, mixed spin',
         description:
-            'The same tetrahedron with two of the four rotors built with the opposite handedness.',
+            'The same tetrahedron with half of its rotors built with the opposite handedness.',
         rotors: tetraRotors([1, -1, -1, 1]),
         frame: TETRA_FRAME,
         ...BODY,
@@ -187,8 +188,8 @@ export const CONFIGS: VehicleConfig[] = [
         name: 'Cube, face-normal rotors',
         description:
             'A rotor in the middle of each face of a cube, thrusting straight out through the face, ' +
-            'like the tetrahedron\'s radial rotors. Because every thrust line passes through the centre, the only ' +
-            'source of torque is rotor reaction; opposite rotors have opposite handedness.',
+            'like the tetrahedron\'s radial rotors. Every thrust line passes through the centre, so there are no ' +
+            'lever arms: any torque has to come from rotor reaction. Opposite rotors have opposite handedness.',
         rotors: cubeNormalRotors(),
         frame: CUBE_FRAME,
         ...BODY,
@@ -205,22 +206,21 @@ export const CONFIGS: VehicleConfig[] = [
         ...BODY,
     },
     {
-        id: 'seven-one-way',
-        name: 'Seven one-way rotors',
+        id: 'ring-tilted',
+        name: 'Ring, tilted rotors',
         description:
-            'Seven ordinary one-way rotors on a ring, each tilted in its own direction. The tilts were found ' +
-            'by a numerical search (scripts/design-search.ts); it is not pretty, but it is the smallest number ' +
-            'of one-way rotors worth trying.',
+            'Rotors evenly spaced on a ring, each tilted in its own direction. The tilts were found by a ' +
+            'numerical search for a layout that does not need its rotors to reverse (scripts/design-search.ts).',
         rotors: sevenRotors(),
         frame: SEVEN_FRAME,
         ...BODY,
     },
     {
-        id: 'eight-one-way',
-        name: 'Eight one-way rotors',
+        id: 'cube-corners',
+        name: 'Cube, corner rotors',
         description:
-            'Eight ordinary one-way rotors at the corners of a cube, each thrusting along a face diagonal, ' +
-            'square to the line from the centre to its corner.',
+            'A rotor at each corner of a cube, thrusting along a face diagonal, square to the line from the ' +
+            'centre to its corner. Also found by a search for a layout that does not need its rotors to reverse.',
         rotors: eightRotors(),
         frame: CUBE_FRAME,
         ...BODY,

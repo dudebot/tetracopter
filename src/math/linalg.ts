@@ -69,6 +69,8 @@ export interface Svd {
     leftNull: Vec[];
     /** Orthonormal basis of the null space: input directions that produce nothing. */
     nullSpace: Vec[];
+    /** Number of columns of the matrix (the length of an input vector). */
+    columns: number;
 }
 
 /**
@@ -80,8 +82,12 @@ export interface Svd {
 export function svd(A: Mat): Svd {
     const m = A.length;
     const n = m ? A[0].length : 0;
+    // Work on a copy scaled so its largest entry is 1; products of row norms then cannot overflow.
+    let scale = 0;
+    for (const row of A) for (const x of row) scale = Math.max(scale, Math.abs(x));
+    if (scale === 0 || !Number.isFinite(scale)) scale = 1;
     // W holds the rows of A, rotated until they are mutually orthogonal: W = Vᵀ A.
-    const W = A.map(r => [...r]);
+    const W = A.map(r => r.map(x => x / scale));
     const V = zeros(m, m);
     for (let i = 0; i < m; i++) V[i][i] = 1;
 
@@ -118,19 +124,19 @@ export function svd(A: Mat): Svd {
 
     const norms = W.map(row => norm(row));
     const order = norms.map((_, i) => i).sort((a, b) => norms[b] - norms[a]);
-    const singularValues = order.map(i => norms[i]);
-    const cutoff = (singularValues[0] || 0) * RANK_TOLERANCE;
+    const unitSingularValues = order.map(i => norms[i]);
+    const cutoff = (unitSingularValues[0] || 0) * RANK_TOLERANCE;
     const left = order.map(i => V.map(row => row[i]));
     let rank = 0;
     const right: Vec[] = [];
     for (let j = 0; j < m && j < n; j++) {
-        if (singularValues[j] > cutoff && singularValues[j] > 0) {
+        if (unitSingularValues[j] > cutoff && unitSingularValues[j] > 0) {
             rank++;
-            right.push(W[order[j]].map(x => x / singularValues[j]));
+            right.push(W[order[j]].map(x => x / unitSingularValues[j]));
         } else break;
     }
     // Whatever is left below the cutoff is rounding noise, not a singular value.
-    for (let j = rank; j < m; j++) singularValues[j] = 0;
+    const singularValues = unitSingularValues.map((x, j) => (j < rank ? x * scale : 0));
 
     // Null space: complete the right vectors to an orthonormal basis of the input space.
     const nullSpace: Vec[] = [];
@@ -164,12 +170,13 @@ export function svd(A: Mat): Svd {
         range: left.slice(0, rank),
         leftNull: left.slice(rank),
         nullSpace,
+        columns: n,
     };
 }
 
 /** Minimum-norm least-squares solution of A u = w from a precomputed SVD of A. */
 export function pseudoSolve(decomposition: Svd, w: Vec): Vec {
-    const n = decomposition.right.length ? decomposition.right[0].length : 0;
+    const n = decomposition.columns;
     const u = new Array<number>(n).fill(0);
     for (let j = 0; j < decomposition.rank; j++) {
         let d = 0;
@@ -277,8 +284,38 @@ export function prepareBoundedLeastSquares(A: Mat, lower: Vec, upper: Vec, ridge
 
 export interface BoundedSolution {
     u: Vec;
-    /** False if the iteration cap was reached before the optimality conditions held. */
+    /**
+     * True only if the returned point passes an independent check of the optimality
+     * conditions on every variable, free or held, to within rounding in its own gradient.
+     */
     converged: boolean;
+}
+
+/**
+ * How far each variable is from satisfying the Karush-Kuhn-Tucker conditions, and the size
+ * of the rounding error to be expected in that variable's gradient. A point is optimal, as
+ * far as floating point can tell, when every violation is within its allowance.
+ */
+export function kktViolations(problem: BoundedLeastSquares, u: Vec, w: Vec): { violation: Vec; allowance: Vec } {
+    const { A, ridge, lower, upper } = problem;
+    const r = matVec(A, u).map((x, i) => x - w[i]);
+    const violation: Vec = [];
+    const allowance: Vec = [];
+    for (let j = 0; j < u.length; j++) {
+        let g = ridge * u[j];
+        // Sum of the magnitudes of everything that went into this gradient component.
+        let magnitude = Math.abs(ridge * u[j]);
+        for (let i = 0; i < A.length; i++) {
+            g += A[i][j] * r[i];
+            let rowMagnitude = Math.abs(w[i]);
+            for (let k = 0; k < u.length; k++) rowMagnitude += Math.abs(A[i][k] * u[k]);
+            magnitude += Math.abs(A[i][j]) * rowMagnitude;
+        }
+        const atLower = u[j] <= lower[j], atUpper = u[j] >= upper[j];
+        violation.push(atLower && atUpper ? 0 : atLower ? Math.max(0, -g) : atUpper ? Math.max(0, g) : Math.abs(g));
+        allowance.push(1e-10 * magnitude + 1e-300);
+    }
+    return { violation, allowance };
 }
 
 /** Gradient of the objective (halved): Aᵀ(A u − w) + ridge u. */
@@ -334,9 +371,8 @@ export function solveBoundedDetailed(problem: BoundedLeastSquares, w: Vec): Boun
     // through it is not released again until something else has moved.
     const banned = new Set<number>();
     let justFreed = -1;
-    let converged = false;
     const maxOuter = 10 * n + 20;
-    for (let outer = 0; outer < maxOuter && !converged; outer++) {
+    for (let outer = 0; outer < maxOuter; outer++) {
         for (let inner = 0; inner < 4 * n + 4; inner++) {
             const free: number[] = [];
             for (let i = 0; i < n; i++) if (state[i] === 0) free.push(i);
@@ -372,24 +408,23 @@ export function solveBoundedDetailed(problem: BoundedLeastSquares, w: Vec): Boun
             justFreed = -1;
         }
 
-        // KKT check on the held variables.
-        const grad = boundedGradient(problem, u, w);
-        let scale = 0;
-        for (const g of matVec(transpose(A), w)) scale = Math.max(scale, Math.abs(g));
-        const tolerance = 1e-12 * (1 + scale);
+        // Optimality check on the held variables, each against the rounding in its own gradient.
+        const { violation, allowance } = kktViolations(problem, u, w);
         let worst = -1;
-        let worstValue = tolerance;
+        let worstRatio = 1;
         for (let i = 0; i < n; i++) {
             if (state[i] === 0 || lower[i] === upper[i] || banned.has(i)) continue;
-            // At a lower bound the gradient must be >= 0; at an upper bound <= 0.
-            const violation = state[i] < 0 ? -grad[i] : grad[i];
-            if (violation > worstValue) { worstValue = violation; worst = i; }
+            const ratio = violation[i] / allowance[i];
+            if (ratio > worstRatio) { worstRatio = ratio; worst = i; }
         }
-        if (worst < 0) { converged = true; break; }
+        if (worst < 0) break;
         state[worst] = 0;
         justFreed = worst;
     }
     for (let i = 0; i < n; i++) u[i] = Math.min(upper[i], Math.max(lower[i], u[i]));
+    // Certification is separate from the iteration: every variable, nothing excused.
+    const final = kktViolations(problem, u, w);
+    const converged = final.violation.every((v, i) => v <= 100 * final.allowance[i]);
     return { u, converged };
 }
 

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy": "npm run build && cd dist && git init && git add . && git commit -m 'Deploy' && git remote add origin https://github.com/dudebot/tetracopter.git && git push -f origin HEAD:gh-pages && cd .. && rm -rf dist/.git",
+    "deploy": "bash scripts/deploy.sh",
     "analyze": "tsx scripts/analyze.ts",
     "verify": "tsx scripts/verify.ts",
     "typecheck": "tsc --noEmit",

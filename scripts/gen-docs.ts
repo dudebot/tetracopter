@@ -118,18 +118,39 @@ function keyTable(): string {
     return ['| Key | Action |', '|---|---|', ...KEY_MAP.map(k => `| ${k.keys} | ${k.action} |`)].join('\n');
 }
 
+/** One paragraph per vehicle for the README: what it is (data) and what was computed about it. */
+function vehicleList(): string {
+    return CONFIGS.map(base => {
+        const a = analyseAllocation(base);
+        const balance = designBalance(base);
+        const flights = autoModes.map(m => `${m.name.toLowerCase()}: ${probeCell(base, m)}`).join('; ');
+        return `- **${base.name}.** ${base.description} ${capabilitySentences(a).join(' ')} Shove test: ${flights}.`
+            + (balance.available ? '' : ` (${balance.reason})`);
+    }).join('\n');
+}
+
 const blocks: Record<string, () => string> = {
     summary: summaryTable,
     vehicles: vehicleSections,
+    vehiclelist: vehicleList,
     probe: probeTable,
     parameters,
     keys: keyTable,
     modes: () => MODES.map(m => `- **${m.name}.** ${m.description}`).join('\n'),
 };
 
+/** The generated blocks each file must contain; a missing one is an error, not a pass. */
+const required: Record<string, string[]> = {
+    'docs/PHYSICS.md': ['parameters', 'summary', 'modes', 'probe', 'vehicles'],
+    'README.md': ['summary', 'vehiclelist', 'modes', 'keys'],
+};
+
 const cache = new Map<string, string>();
 function fill(path: string): boolean {
     const before = readFileSync(path, 'utf8');
+    const present = [...before.matchAll(/<!-- BEGIN GENERATED:(\w+) -->/g)].map(m => m[1]);
+    const missing = required[path].filter(name => !present.includes(name));
+    if (missing.length) { console.error(`${path} is missing generated block(s): ${missing.join(', ')}`); return false; }
     const after = before.replace(/(<!-- BEGIN GENERATED:(\w+) -->)[\s\S]*?(<!-- END GENERATED -->)/g, (_, open: string, name: string, close: string) => {
         if (!blocks[name]) throw new Error(`${path}: unknown generated block "${name}"`);
         if (!cache.has(name)) cache.set(name, blocks[name]());
@@ -145,5 +166,5 @@ function fill(path: string): boolean {
     return true;
 }
 
-const ok = ['docs/PHYSICS.md', 'README.md'].map(fill).every(Boolean);
+const ok = Object.keys(required).map(fill).every(Boolean);
 process.exit(ok ? 0 : 1);

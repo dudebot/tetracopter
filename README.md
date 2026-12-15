@@ -9,13 +9,15 @@ was meant to, and this simulator shows why, shows what does work, and lets you f
 
 ## The lesson
 
-A rigid body can move along three axes and turn about three. To hold both its position and its attitude against
+A rigid body can move along three axes and turn about three. To hold any position at any attitude against
 disturbances, a craft has to be able to produce force along all three axes and torque about all three, independently:
 six things. Each rotor contributes one fixed combination of force and torque, scaled by its thrust. So:
 
 - **Fewer than six rotors can never set all six independently**, whatever their arrangement and whatever the
-  controller. Some combination of force and torque is always out of reach. Depending on the arrangement, such a
-  craft may still be able to hover by leaning (a quadcopter does), but it cannot choose its attitude.
+  controller. Some combination of force and torque is always out of reach. That is a statement about what the rotors
+  can do at one instant. Depending on the arrangement, such a craft may still be able to hover by leaning and letting
+  gravity do the rest (a quadcopter does, and so does one of the tetrahedra here), but it cannot choose its attitude
+  freely.
 - **Six rotors can**, if their contributions are independent and if they are **reversible**.
 - **Six one-way rotors cannot.** A rotor that only pushes covers half of its direction. Reaching every direction
   with one-way rotors takes at least seven, arranged so that they can all push against each other and cancel.
@@ -34,10 +36,10 @@ below is generated from the same data by `npm run docs`.
 | Cube, face-normal rotors, all one-way | 6 | 6 | 6 | 10.00 | no | no | 0 of 200 | UNSTABLE | UNSTABLE | not available |
 | **Cube, face-tangent rotors** | 6 | 0 | 6 | 1.15 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
 | Cube, face-tangent rotors, all one-way | 6 | 6 | 6 | 1.15 | no | yes | 21 of 200 | UNSTABLE | UNSTABLE | not available |
-| **Seven one-way rotors** | 7 | 7 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
-| Seven one-way rotors, all reversible | 7 | 0 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
-| **Eight one-way rotors** | 8 | 8 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
-| Eight one-way rotors, all reversible | 8 | 0 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| **Ring, tilted rotors** | 7 | 7 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| Ring, tilted rotors, all reversible | 7 | 0 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| **Cube, corner rotors** | 8 | 8 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| Cube, corner rotors, all reversible | 8 | 0 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
 <!-- END GENERATED -->
 
 - *Rank*: how many independent force-and-torque combinations the rotors produce. Six is everything.
@@ -51,31 +53,32 @@ The working, with the matrices and the proofs, is in [docs/PHYSICS.md](docs/PHYS
 
 ## Vehicles
 
-- **Tetrahedron, same spin.** The original. Four rotors, but only three independent directions: its torque is
-  always a fixed multiple of its force. It can hold position, and it spins faster and faster while it does.
-- **Tetrahedron, mixed spin.** Two rotors built the other way round. Four independent directions. Under the
-  wrench controllers it tips over; under the balance controller it hovers level and leans to move. It cannot hold
-  a tilt.
-- **Cube, face-normal rotors.** Six reversible rotors pushing straight out of the faces of a cube. Full control, but
-  all of its torque comes from rotor reaction, so it turns weakly.
-- **Cube, face-tangent rotors.** Six reversible rotors lying along the faces. Full control with even authority. This
-  is the one to build.
-- **Seven one-way rotors** and **eight one-way rotors.** What it takes without reversing.
+Generated from the rotor lists: what each vehicle is, what was computed about it, and what the shove test measured.
 
-The **rotor type** switch turns any vehicle's rotors all reversible or all one-way. On either cube that shows the
-difference between "six" and "six that reverse" in one click.
+<!-- BEGIN GENERATED:vehiclelist -->
+- **Tetrahedron, same spin.** The original idea: a rotor at each vertex of a tetrahedron, thrusting straight out from the centre, every rotor built with the same handedness. 4 rotors, all reversible. That is fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller. The allocation matrix has rank 3: the rotors produce only 3 independent combinations of force and torque. 3 combinations are fixed at zero whatever the commands. It has no resting point upright or in any of the 200 other orientations sampled: carrying its weight always leaves some force or torque over. Shove test: hold position + attitude: UNSTABLE; hold position only: UNSTABLE; balance upright: not available. (There is no level hover to balance around: the closest the rotors can get to "carry 9.81 N and nothing else" still leaves 0.10 N of force and 0.97 N·m of torque unaccounted for.)
+- **Tetrahedron, mixed spin.** The same tetrahedron with half of its rotors built with the opposite handedness. 4 rotors, all reversible. That is fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller. The allocation matrix has rank 4: the rotors produce only 4 independent combinations of force and torque. 2 combinations are fixed at zero whatever the commands. Upright, it has a resting point: rotor commands that carry its weight and leave no other force or torque. It has none in the 200 other orientations sampled, so it cannot sit still at whatever tilt is chosen. Whether it can be kept at a resting point is up to the controller, not the matrix: try the balance controller. Shove test: hold position + attitude: UNSTABLE; hold position only: UNSTABLE; balance upright: HOLDS.
+- **Cube, face-normal rotors.** A rotor in the middle of each face of a cube, thrusting straight out through the face, like the tetrahedron's radial rotors. Every thrust line passes through the centre, so there are no lever arms: any torque has to come from rotor reaction. Opposite rotors have opposite handedness. 6 rotors, all reversible. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent. The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 10.00; 1 would mean every direction is equally cheap in rotor effort). Because the rotors reverse, every force-and-torque direction is reachable in both senses. In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits. Shove test: hold position + attitude: HOLDS; hold position only: POSITION ONLY; balance upright: HOLDS.
+- **Cube, face-tangent rotors.** A rotor in the middle of each face of a cube, turned on its side so that it thrusts along the face. Opposite rotors thrust the same way: together they push, against each other they twist with the whole width of the cube as a lever. 6 rotors, all reversible. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent. The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.15; 1 would mean every direction is equally cheap in rotor effort). Because the rotors reverse, every force-and-torque direction is reachable in both senses. In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits. Shove test: hold position + attitude: HOLDS; hold position only: POSITION ONLY; balance upright: HOLDS.
+- **Ring, tilted rotors.** Rotors evenly spaced on a ring, each tilted in its own direction. The tilts were found by a numerical search for a layout that does not need its rotors to reverse (scripts/design-search.ts). 7 rotors, all one-way. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent. The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.40; 1 would mean every direction is equally cheap in rotor effort). Even though the rotors only push one way, every force-and-torque direction is reachable: the rotors can all push against each other at once with no net effect, and steer by easing off. In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits. Shove test: hold position + attitude: HOLDS; hold position only: POSITION ONLY; balance upright: HOLDS.
+- **Cube, corner rotors.** A rotor at each corner of a cube, thrusting along a face diagonal, square to the line from the centre to its corner. Also found by a search for a layout that does not need its rotors to reverse. 8 rotors, all one-way. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent. The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 2.34; 1 would mean every direction is equally cheap in rotor effort). Even though the rotors only push one way, every force-and-torque direction is reachable: the rotors can all push against each other at once with no net effect, and steer by easing off. In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits. Shove test: hold position + attitude: HOLDS; hold position only: POSITION ONLY; balance upright: HOLDS.
+<!-- END GENERATED -->
+
+The **rotor type** switch turns any vehicle's rotors all reversible or all one-way. On either six-rotor cube that
+shows the difference between "six" and "six that reverse" in one click.
 
 ## Controllers
 
 <!-- BEGIN GENERATED:modes -->
 - **Hold position + attitude.** Asks for the full six-component wrench that would bring the craft back to the target position and the target attitude. The rotors deliver the closest wrench they can.
 - **Hold position only.** Asks for the force that would bring the craft back to the target position, and for zero torque. Attitude is left alone.
-- **Balance upright.** A regulator designed from the craft's own allocation matrix around level hover (see docs/PHYSICS.md). It sets the rotors directly instead of asking for a wrench, and is allowed to lean in order to move, as a quadcopter does. It follows the target's position and heading and ignores its pitch and roll.
+- **Balance upright.** A regulator designed from the craft's own allocation matrix around level hover (see docs/PHYSICS.md). It sets the rotors directly instead of asking for a wrench, and is allowed to lean in order to move, as a quadcopter does. It follows the target's position and the heading set with the yaw keys, and ignores the target's pitch and roll.
 - **Manual rotors.** No controller. The sliders set each rotor's thrust directly.
 <!-- END GENERATED -->
 
-No controller adds forces of its own, and nothing is clamped except rotor thrust at its limits. When a craft cannot
-do what is asked, the page shows what was asked for, what the rotors delivered, and the difference.
+No controller adds forces of its own. The only limits imposed are rotor thrust at its limits and a floor that stops
+the craft (and the target) going underground. When a craft cannot do what is asked, the page shows what was asked
+for, what the rotors delivered, and the difference.
 
 ## Flying
 
@@ -105,7 +108,8 @@ The address bar keeps the current vehicle, rotor type and controller, so a link 
 
 ## Development
 
-Node 18 or later.
+Node 20 or later. `npm run smoke` also needs a Chromium that Playwright can launch
+(`npx playwright install chromium`, or point `CHROMIUM_PATH` at one).
 
 ```bash
 npm install

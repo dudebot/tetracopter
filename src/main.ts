@@ -87,8 +87,16 @@ class App {
         this.scene.setCameraPosition(-7, -3.5, 6);
         this.readHash();
         this.buildStaticUi();
-        this.selectVehicle(this.baseConfig, this.override, false);
+        this.selectVehicle(this.baseConfig, this.override);
         this.bindKeys();
+        // Editing the address bar or following a link to another setup applies it.
+        window.addEventListener('hashchange', () => {
+            const before = `${this.baseConfig.id}|${this.override}|${this.modeId}`;
+            this.readHash();
+            if (before === `${this.baseConfig.id}|${this.override}|${this.modeId}`) return;
+            this.selectVehicle(this.baseConfig, this.override);
+            this.selectMode(this.modeId);
+        });
         requestAnimationFrame(t => this.animate(t));
         // A handle for automated checks; the page itself does not use it.
         (window as unknown as { tetracopter: unknown }).tetracopter = {
@@ -236,8 +244,8 @@ class App {
                 if (result) {
                     this.probeCache.set(current.key, result);
                     this.probeRun = null;
-                    this.renderChoices();
-                    this.renderExplanation();
+                    this.refreshBadges();
+                    this.renderVerdict();
                 }
             }
             this.pumpProbes();
@@ -248,8 +256,8 @@ class App {
 
     private buildStaticUi(): void {
         byId('lesson').textContent =
-            `A rigid body has ${WRENCH_DIMENSION} degrees of freedom. To hold both position and attitude a craft must be ` +
-            `able to push and twist in ${WRENCH_DIMENSION} independent ways. Pick a vehicle and see whether it can.`;
+            `A rigid body has ${WRENCH_DIMENSION} degrees of freedom. To hold any position at any attitude a craft must be ` +
+            `able to push and twist in ${WRENCH_DIMENSION} independent ways. Pick a vehicle and see what it can do.`;
 
         const overrides = byId('overrides');
         for (const o of ROTOR_OVERRIDES) {
@@ -309,24 +317,36 @@ class App {
         return el('span', `chip ${VERDICT_CLASS[result.verdict]}`, VERDICT_LABEL[result.verdict]);
     }
 
-    /** Vehicle, rotor-type and controller pickers, with their computed badges. */
+    /** The shove-test badge for a vehicle (under the badge controller) or for a controller (on this vehicle). */
+    private vehicleBadge(base: VehicleConfig): HTMLElement {
+        const badgeMode = this.badgeMode();
+        if (badgeMode === 'balance' && !this.balanceFor(base, this.override).available) return el('span', 'chip', 'not available');
+        return this.verdictChip(this.probeCache.get(this.probeKey(base, this.override, badgeMode)));
+    }
+
+    private modeBadge(mode: ControlModeId): HTMLElement | null {
+        if (mode === 'manual') return null;
+        if (mode === 'balance' && !this.sim.balance.available) return el('span', 'chip', 'not available');
+        return this.verdictChip(this.probeCache.get(this.probeKey(this.baseConfig, this.override, mode)));
+    }
+
+    /** Vehicle, rotor-type and controller pickers. Rebuilt only when the selection changes. */
     private renderChoices(): void {
         const vehicles = byId('vehicles');
         vehicles.replaceChildren();
+        const badgeModeName = MODES.find(m => m.id === this.badgeMode())!.name;
         for (const base of CONFIGS) {
             const a = this.analysisFor(base, this.override);
             const b = el('button', base === this.baseConfig ? 'active' : '');
             b.dataset.vehicle = base.id;
             const badges = el('span');
-            const badgeMode = this.badgeMode();
-            const noBalance = badgeMode === 'balance' && !this.balanceFor(base, this.override).available;
             badges.append(
                 el('span', `chip ${a.rank === WRENCH_DIMENSION ? 'good' : 'bad'}`, `rank ${a.rank}/${WRENCH_DIMENSION}`),
                 ' ',
-                noBalance ? el('span', 'chip', 'not available') : this.verdictChip(this.probeCache.get(this.probeKey(base, this.override, badgeMode))),
+                el('span', 'badge'),
             );
             b.append(el('span', '', base.name), badges);
-            b.title = `Badges: rank of the allocation matrix, and the shove-test verdict under "${MODES.find(m => m.id === badgeMode)!.name}"`;
+            b.title = `Badges: rank of the allocation matrix, and the shove-test verdict under "${badgeModeName}"`;
             b.addEventListener('click', () => { this.selectVehicle(base, this.override); b.blur(); });
             vehicles.appendChild(b);
         }
@@ -340,18 +360,27 @@ class App {
         for (const m of MODES) {
             const b = el('button', m.id === this.modeId ? 'active' : '');
             b.dataset.mode = m.id;
-            b.append(el('span', '', m.name));
-            const unavailable = m.id === 'balance' && !this.sim.balance.available;
-            if (unavailable) {
-                b.append(el('span', 'chip', 'not available'));
+            b.append(el('span', '', m.name), el('span', 'badge'));
+            if (m.id === 'balance' && !this.sim.balance.available) {
                 b.disabled = true;
                 b.title = this.sim.balance.reason;
-            } else if (m.id !== 'manual') {
-                b.append(this.verdictChip(this.probeCache.get(this.probeKey(this.baseConfig, this.override, m.id))));
             }
             b.addEventListener('click', () => { this.selectMode(m.id); b.blur(); });
             modes.appendChild(b);
         }
+        this.refreshBadges();
+    }
+
+    /** Fill in the shove-test badges without touching the buttons themselves, so focus and clicks survive. */
+    private refreshBadges(): void {
+        byId('vehicles').querySelectorAll('button').forEach(b => {
+            const base = findConfig(b.dataset.vehicle || '');
+            if (base) b.querySelector('.badge')!.replaceChildren(this.vehicleBadge(base));
+        });
+        byId('modes').querySelectorAll('button').forEach(b => {
+            const badge = this.modeBadge(b.dataset.mode as ControlModeId);
+            b.querySelector('.badge')!.replaceChildren(...(badge ? [badge] : []));
+        });
     }
 
     private renderExplanation(): void {
@@ -361,25 +390,32 @@ class App {
         for (const s of capabilitySentences(this.analysis)) box.append(el('p', '', s));
 
         const mode = MODES.find(m => m.id === this.modeId)!;
-        const modeLine = el('p', 'dim', `${mode.name}: ${mode.description}`);
-        box.append(modeLine);
+        box.append(el('p', 'dim', `${mode.name}: ${mode.description}`));
 
-        if (this.modeId !== 'manual') {
-            const result = this.probeCache.get(this.probeKey(this.baseConfig, this.override, this.modeId));
-            const verdict = el('div');
-            verdict.id = 'verdict';
-            if (result) {
-                verdict.className = VERDICT_CLASS[result.verdict];
-                const title = el('strong', VERDICT_CLASS[result.verdict], VERDICT_LABEL[result.verdict]);
-                verdict.append(title, ` in the shove test. ${result.summary}`);
-            } else {
-                verdict.textContent = 'Running the shove test…';
-            }
-            box.append(verdict);
-        }
+        const verdict = el('div');
+        verdict.id = 'verdict';
+        box.append(verdict);
         if (!this.sim.balance.available) {
             const balanceMode = MODES.find(m => m.id === 'balance')!;
             box.append(el('p', 'dim', `${balanceMode.name} is not available here. ${this.sim.balance.reason}`));
+        }
+        this.renderVerdict();
+    }
+
+    /** The shove-test result for the selected controller. */
+    private renderVerdict(): void {
+        const verdict = document.getElementById('verdict');
+        if (!verdict) return;
+        verdict.replaceChildren();
+        verdict.className = '';
+        verdict.hidden = this.modeId === 'manual';
+        if (this.modeId === 'manual') return;
+        const result = this.probeCache.get(this.probeKey(this.baseConfig, this.override, this.modeId));
+        if (result) {
+            verdict.className = VERDICT_CLASS[result.verdict];
+            verdict.append(el('strong', VERDICT_CLASS[result.verdict], VERDICT_LABEL[result.verdict]), ` in the shove test. ${result.summary}`);
+        } else {
+            verdict.textContent = 'Running the shove test…';
         }
     }
 
@@ -492,8 +528,15 @@ class App {
 
     private bindKeys(): void {
         const flightCodes = new Set(FLIGHT_KEYS.flatMap(k => k.codes));
+        // Keys pressed while a control has keyboard focus belong to that control (sliders use the
+        // arrows, buttons use Space, Shift+Tab moves focus), so they do not fly the craft.
+        const onControl = (e: KeyboardEvent) => e.target instanceof HTMLElement
+            && e.target.closest('button, input, select, textarea, a, summary') !== null;
+        window.addEventListener('focusin', e => {
+            if (e.target instanceof HTMLElement && e.target.closest('button, input, select, textarea, a, summary')) this.held.clear();
+        });
         window.addEventListener('keydown', e => {
-            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.ctrlKey || e.metaKey || e.altKey || onControl(e)) return;
             if (flightCodes.has(e.code)) {
                 this.held.add(e.code);
                 e.preventDefault();
@@ -578,7 +621,9 @@ class App {
 
         this.rotorRows.forEach((r, i) => {
             const u = sim.commands[i];
-            if (this.modeId !== 'manual') r.slider.value = String(u);
+            // In manual mode the slider shows what has been set (it becomes the command at the next step);
+            // otherwise it shows what the controller commanded.
+            r.slider.value = String(this.modeId === 'manual' ? sim.manualCommands[i] : u);
             r.value.textContent = `${fmt(u, 1)} N`;
             const s = limit[i];
             r.state.textContent = s === 'max' ? 'AT MAX' : s === 'min' ? 'AT MIN' : s === 'floor' ? 'at zero' : '';

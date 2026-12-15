@@ -40,7 +40,8 @@ once per step. When the craft turns through a large angle in one step the force 
 coarsely to trust, and the page says so on screen when that happens.
 
 **The floor.** The centre of mass cannot go below the floor height; on contact any downward velocity is removed. It
-exerts no torque and no friction. The verification output reports how long each craft spent on it.
+exerts no torque and no friction. The target is stopped at the same height, since no craft could follow it lower.
+The verification output reports how long each craft spent on the floor.
 
 **Left out.** Air drag on the body, rotor spin-up lag, gyroscopic torque from the rotors' own angular momentum, any
 interaction between rotor wakes, and flex. None of these gives the controller a direction of force or torque to
@@ -82,10 +83,10 @@ about the allowed signs of u:
 - **rank of A**: how many independent wrench directions the rotors span;
 - **left null space of A**: the combinations of wrench components that are zero whatever the commands (for the
   same-spin tetrahedron, for example, τx − κ·Fx). A wrench is reachable only if it satisfies all of them;
-- **condition number**: the ratio of the largest to the smallest singular value, that is, how much more rotor effort
-  (sum of squared commands) the most expensive wrench direction costs than the cheapest. It is computed with the
-  torque rows divided by a characteristic length so that newtons and newton-metres are comparable. It says nothing
-  about thrust limits;
+- **condition number**: the ratio of the largest to the smallest singular value, that is, how many times larger a
+  command vector (measured by its root-sum-square) the most expensive unit wrench needs than the cheapest. It is
+  computed with the torque rows divided by a characteristic length so that newtons and newton-metres are comparable.
+  It says nothing about thrust limits;
 - **sign constraints**: with one-way rotors the reachable set is a cone inside the column space, which may or may
   not be all of it (section 4).
 
@@ -104,10 +105,10 @@ The simulator computes all four from the rotor list (`src/vehicle/allocation.ts`
 | Cube, face-normal rotors, all one-way | 6 | 6 | 6 | 10.00 | no | no | 0 of 200 | UNSTABLE | UNSTABLE | not available |
 | **Cube, face-tangent rotors** | 6 | 0 | 6 | 1.15 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
 | Cube, face-tangent rotors, all one-way | 6 | 6 | 6 | 1.15 | no | yes | 21 of 200 | UNSTABLE | UNSTABLE | not available |
-| **Seven one-way rotors** | 7 | 7 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
-| Seven one-way rotors, all reversible | 7 | 0 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
-| **Eight one-way rotors** | 8 | 8 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
-| Eight one-way rotors, all reversible | 8 | 0 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| **Ring, tilted rotors** | 7 | 7 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| Ring, tilted rotors, all reversible | 7 | 0 | 6 | 1.40 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| **Cube, corner rotors** | 8 | 8 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
+| Cube, corner rotors, all reversible | 8 | 0 | 6 | 2.34 | yes | yes | 200 of 200 | HOLDS | POSITION ONLY | HOLDS |
 <!-- END GENERATED -->
 
 "Rests upright" asks whether, with the craft level, some rotor commands inside the limits carry its weight and
@@ -202,7 +203,8 @@ it along y, lift and yaw are direct, and the force that comes bundled with each 
 effect the controller can plan around. The "balance upright" mode (section 5) is a regulator designed on exactly
 that linear model, and under it the mixed-spin tetrahedron holds a level hover, recovers from the same shove, and
 follows the target's position and heading. The owner's ten-year-old idea does fly: level, and only level. Ask it to
-hold a tilt and it cannot, because upright is the only orientation in which it has a resting point (section 2 of
+hold a tilt and it cannot. Its only zero-torque force is along body z, so it has a resting point only with body z
+vertical (upright, or upside down with every rotor reversed), at any heading, and nowhere in between (section 2 of
 `npm run verify`).
 
 ### Six rotors on a cube
@@ -224,7 +226,7 @@ six. With s_a = s_b the pair's two columns are parallel and the pair contributes
 three pairs and the rank falls to three, the same-spin tetrahedron's mistake again.
 
 The price is torque authority. Force comes straight from thrust; torque comes only through κ, so a unit of torque
-(in units of the characteristic length) costs 1/κ times the rotor effort of a unit of force. The condition number in
+(in units of the characteristic length) needs rotor commands 1/κ times as large as a unit of force does. The condition number in
 the generated table is that ratio. In the shove test this craft briefly runs its rotors into their limits where the
 face-tangent one does not.
 
@@ -234,8 +236,8 @@ the ±y pair along z, the ±z pair along x. For the ±x pair at distance L from 
     Fy = a + b,        τz = L·(a − b)   (plus reaction terms of order κ)
 
 Pushing together translates; pushing against each other twists, with the whole half-width of the cube as lever arm.
-Three pairs, six independent directions, and force and torque cost about the same rotor effort: the condition number
-is close to one. Opposite rotors are given opposite handedness so that their reaction torques cancel when they push
+Three pairs, six independent directions, and force and torque need commands of about the same size: the condition
+number is close to one. Opposite rotors are given opposite handedness so that their reaction torques cancel when they push
 together.
 
 Both are rank six, so both hover and fly with fully independent position and attitude. The face-normal layout is the
@@ -306,8 +308,10 @@ The allocator then picks the rotor commands, inside the thrust limits, whose wre
 
 (`solveBoundedLeastSquares` in `src/math/linalg.ts`, an active-set method with each subproblem solved by QR). The
 distance is plain Euclidean over the six components, newtons and newton-metres side by side with the characteristic
-length of one metre. ε is tiny and only breaks ties, choosing the smallest commands among equally good ones. Three
-consequences:
+length of one metre. ε is a very small penalty on command size. Its main job is to choose the smallest commands
+among equally good ones; it also shaves a little off any wrench that needs large commands, by an amount that is far
+below anything displayed for the vehicles here and would only matter for a layout with almost no authority in some
+direction. Three consequences:
 
 - When the request is reachable inside the limits, the craft gets what was asked (to within the effect of ε, which
   is far below anything displayed), and the closed loop is the same for every full-rank vehicle. Their traces
@@ -322,9 +326,10 @@ There are no other forces. In particular there is no damping, no attitude assist
 **The balance regulator.** "Balance upright" does not go through wrenches at all. It is a linear-quadratic regulator
 computed for each vehicle from its own allocation matrix (`src/sim/balance.ts`):
 
-1. Find rotor commands u₀ that carry the weight, level, and leave no other force or torque, taking among all such
-   commands the one nearest the middle of each rotor's range. If there are none, or if some rotor would sit on a
-   limit, the mode is reported as not available, with the numbers that decided it.
+1. Find rotor commands u₀ that carry the weight, level, leave no other force or torque, and keep every rotor a
+   little inside its limits (the room is a constant in `src/sim/balance.ts`); among all such commands take the
+   ones nearest the middle of each rotor's range. If there are none the mode is reported as not available, with the
+   numbers that decided it.
 2. Linearise the rigid body about that hover, with state x = (position error, velocity error, tilt, angular rate)
    in the body frame and input Δu:
 
@@ -335,10 +340,13 @@ computed for each vehicle from its own allocation matrix (`src/sim/balance.ts`):
 
    The g-term is the weight-carrying thrust swinging sideways as the craft leans. It is what lets a craft with
    fewer than six wrench directions reach, over time, what it cannot produce at once.
-3. Iterate the discrete Riccati equation with the weights in the parameter table until it settles. It settles
-   exactly when the linear model can be stabilised; if it does not, the mode is reported as not available.
-4. Fly u = u₀ − K·x, clamped to the rotor limits. The tilt in x is measured against a level attitude at the
-   target's heading, so this mode follows the target's position and heading and ignores its pitch and roll.
+3. Iterate the discrete Riccati equation with the weights in the parameter table until it settles. If it does not
+   settle within the iteration limit no regulator is offered. A model that cannot be stabilised never settles; one
+   that can be, but only through a very weak coupling, may also run out of iterations, so "not available" for
+   this reason is not a proof of impossibility.
+4. Fly u = u₀ − K·x, clamped to the rotor limits. The tilt in x is measured against a level attitude at a heading
+   that the yaw keys turn. So this mode follows the target's position and that heading, and ignores the target's
+   pitch and roll entirely.
 
 Nothing here is specific to the tetrahedron; the same code produces a regulator for every vehicle that has a level
 resting point with room to spare. It is a local design. Far from level the linear model is wrong and the regulator
@@ -352,7 +360,7 @@ target is drawn as a ghost so that a craft which cannot follow is seen to fall b
 <!-- BEGIN GENERATED:modes -->
 - **Hold position + attitude.** Asks for the full six-component wrench that would bring the craft back to the target position and the target attitude. The rotors deliver the closest wrench they can.
 - **Hold position only.** Asks for the force that would bring the craft back to the target position, and for zero torque. Attitude is left alone.
-- **Balance upright.** A regulator designed from the craft's own allocation matrix around level hover (see docs/PHYSICS.md). It sets the rotors directly instead of asking for a wrench, and is allowed to lean in order to move, as a quadcopter does. It follows the target's position and heading and ignores its pitch and roll.
+- **Balance upright.** A regulator designed from the craft's own allocation matrix around level hover (see docs/PHYSICS.md). It sets the rotors directly instead of asking for a wrench, and is allowed to lean in order to move, as a quadcopter does. It follows the target's position and the heading set with the yaw keys, and ignores the target's pitch and roll.
 - **Manual rotors.** No controller. The sliders set each rotor's thrust directly.
 <!-- END GENERATED -->
 
@@ -366,28 +374,22 @@ target is drawn as a ghost so that a craft which cannot follow is seen to fall b
 - *Stable* (mixed spin; full position and attitude request) is kept as "hold position + attitude". It was not stable:
   run from the original code it tips over by itself after a few seconds, for the reason in section 3. What it was
   reaching for is now "balance upright".
-- Four further modes in the source could not be reached from the page and are removed.
+- The remaining modes in the old source could not be reached from the page and are removed.
 
 Rotor handedness, which the old buttons changed behind the scenes, is now part of the vehicle: the two tetrahedra are
 separate entries in the vehicle list.
 
 ## 6. What it looks like on screen
 
-- *Same-spin tetrahedron, hold position only*: sits on its target and spins up for ever.
-- *Same-spin tetrahedron, hold position + attitude*: the attitude loop asks for a torque to stop the spin; the only
-  way to produce torque is force; the force that results is not the one that holds the craft up. It sinks to the
-  floor still spinning.
-- *Mixed-spin tetrahedron, either hold mode*: balances briefly, tips over in roll, then tumbles.
-- *Mixed-spin tetrahedron, balance upright*: hovers level, leans to move, comes back from a shove.
-- *Six reversible rotors*: goes where the target goes and faces where the target faces.
-- *Six one-way rotors*: rank six on paper, but from upright half of every direction is missing and it cannot stop
-  itself after a shove.
-- *Seven or eight one-way rotors*: behaves like the reversible six, at the cost of rotors fighting each other.
+What each vehicle does under each controller is measured rather than described here: the table in section 7 and the
+per-vehicle paragraphs in section 8 are generated from the same shove test the page runs. Section 3 explains why the
+tetrahedra behave as they do; the six-rotor craft simply go where the target goes and face where it faces.
 
 ## 7. The shove test
 
 Labels such as HOLDS and UNSTABLE are not typed in. For each vehicle and mode the page runs a short headless flight
-with the same `Simulation` class (`src/sim/probe.ts`): upright hover, a fixed shove, then hands off. The verdict comes
+with the same `Simulation` class (`src/sim/probe.ts`): start upright and at rest on the target, a fixed shove after
+a moment, then hands off. (A craft that cannot hover is already moving when the shove arrives.) The verdict comes
 from the worst position error, attitude error and spin rate over the last quarter of the flight, against the
 thresholds in the parameter table above:
 
@@ -404,42 +406,42 @@ with "position held" in the measurements beside it. Read the measurements.
 <!-- BEGIN GENERATED:probe -->
 | Vehicle | Mode | Verdict | Measured |
 |---|---|---|---|
-| Tetrahedron, same spin | Hold position + attitude | UNSTABLE | 11 to 15 s after a shove from upright hover: position not held (up to 3.00 m off), attitude not held (up to 180° off), spin up to 81.4 rad/s (81.4 in the 4 s before, 81.4 at the end). |
-| Tetrahedron, same spin | Hold position only | UNSTABLE | 11 to 15 s after a shove from upright hover: position held (up to 0.02 m off), attitude not held (up to 180° off), spin up to 783.8 rad/s (587.6 in the 4 s before, 783.8 at the end). |
+| Tetrahedron, same spin | Hold position + attitude | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position not held (up to 3.00 m off), attitude not held (up to 180° off), spin up to 81.4 rad/s (81.4 in the 4 s before, 81.4 at the end). |
+| Tetrahedron, same spin | Hold position only | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.02 m off), attitude not held (up to 180° off), spin up to 783.8 rad/s (587.6 in the 4 s before, 783.8 at the end). |
 | Tetrahedron, same spin | Balance upright | not available | There is no level hover to balance around: the closest the rotors can get to "carry 9.81 N and nothing else" still leaves 0.10 N of force and 0.97 N·m of torque unaccounted for. |
-| Tetrahedron, same spin, all one-way | Hold position + attitude | UNSTABLE | 11 to 15 s after a shove from upright hover: position not held (up to 3.00 m off), attitude not held (up to 180° off), spin up to 81.4 rad/s (81.4 in the 4 s before, 81.4 at the end). |
-| Tetrahedron, same spin, all one-way | Hold position only | UNSTABLE | 11 to 15 s after a shove from upright hover: position held (up to 0.02 m off), attitude not held (up to 180° off), spin up to 783.8 rad/s (587.6 in the 4 s before, 783.8 at the end). |
+| Tetrahedron, same spin, all one-way | Hold position + attitude | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position not held (up to 3.00 m off), attitude not held (up to 180° off), spin up to 81.4 rad/s (81.4 in the 4 s before, 81.4 at the end). |
+| Tetrahedron, same spin, all one-way | Hold position only | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.02 m off), attitude not held (up to 180° off), spin up to 783.8 rad/s (587.6 in the 4 s before, 783.8 at the end). |
 | Tetrahedron, same spin, all one-way | Balance upright | not available | There is no level hover to balance around: the closest the rotors can get to "carry 9.81 N and nothing else" still leaves 0.10 N of force and 0.97 N·m of torque unaccounted for. |
-| Tetrahedron, mixed spin | Hold position + attitude | UNSTABLE | 11 to 15 s after a shove from upright hover: position not held (up to 1.46 m off), attitude not held (up to 180° off), spin up to 21.7 rad/s (23.8 in the 4 s before, 10.5 at the end). |
-| Tetrahedron, mixed spin | Hold position only | UNSTABLE | 11 to 15 s after a shove from upright hover: position held (up to 0.01 m off), attitude not held (up to 180° off), spin up to 32.2 rad/s (29.1 in the 4 s before, 30.2 at the end). |
-| Tetrahedron, mixed spin | Balance upright | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Tetrahedron, mixed spin, all one-way | Hold position + attitude | UNSTABLE | 11 to 15 s after a shove from upright hover: position not held (up to 3.15 m off), attitude not held (up to 180° off), spin up to 90.3 rad/s (90.2 in the 4 s before, 90.3 at the end). |
-| Tetrahedron, mixed spin, all one-way | Hold position only | UNSTABLE | 11 to 15 s after a shove from upright hover: position held (up to 0.04 m off), attitude not held (up to 180° off), spin up to 798.0 rad/s (600.1 in the 4 s before, 798.0 at the end). |
-| Tetrahedron, mixed spin, all one-way | Balance upright | not available | Level hover needs -4.25 N from rotor V2, which is at or beyond its range of 0 to 15 N, leaving it no room to correct in both senses. |
-| Cube, face-normal rotors | Hold position + attitude | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Cube, face-normal rotors | Hold position only | POSITION ONLY | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
-| Cube, face-normal rotors | Balance upright | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Cube, face-normal rotors, all one-way | Hold position + attitude | UNSTABLE | 11 to 15 s after a shove from upright hover: position not held (up to 2.98 m off), attitude not held (up to 180° off), spin up to 90.0 rad/s (90.0 in the 4 s before, 90.0 at the end). |
-| Cube, face-normal rotors, all one-way | Hold position only | UNSTABLE | 11 to 15 s after a shove from upright hover: position held (up to 0.02 m off), attitude not held (up to 180° off), spin up to 783.9 rad/s (587.7 in the 4 s before, 783.9 at the end). |
-| Cube, face-normal rotors, all one-way | Balance upright | not available | Level hover needs 0.00 N from rotor +x, which is at or beyond its range of 0 to 15 N, leaving it no room to correct in both senses. |
-| Cube, face-tangent rotors | Hold position + attitude | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Cube, face-tangent rotors | Hold position only | POSITION ONLY | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
-| Cube, face-tangent rotors | Balance upright | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Cube, face-tangent rotors, all one-way | Hold position + attitude | UNSTABLE | 11 to 15 s after a shove from upright hover: position not held (up to 22.63 m off), attitude not held (up to 144° off), spin up to 0.3 rad/s (0.3 in the 4 s before, 0.2 at the end). |
-| Cube, face-tangent rotors, all one-way | Hold position only | UNSTABLE | 11 to 15 s after a shove from upright hover: position not held (up to 110.61 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
-| Cube, face-tangent rotors, all one-way | Balance upright | not available | Level hover needs 0.00 N from rotor +x, which is at or beyond its range of 0 to 15 N, leaving it no room to correct in both senses. |
-| Seven one-way rotors | Hold position + attitude | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Seven one-way rotors | Hold position only | POSITION ONLY | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
-| Seven one-way rotors | Balance upright | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Seven one-way rotors, all reversible | Hold position + attitude | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Seven one-way rotors, all reversible | Hold position only | POSITION ONLY | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
-| Seven one-way rotors, all reversible | Balance upright | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Eight one-way rotors | Hold position + attitude | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Eight one-way rotors | Hold position only | POSITION ONLY | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
-| Eight one-way rotors | Balance upright | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Eight one-way rotors, all reversible | Hold position + attitude | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
-| Eight one-way rotors, all reversible | Hold position only | POSITION ONLY | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
-| Eight one-way rotors, all reversible | Balance upright | HOLDS | 11 to 15 s after a shove from upright hover: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Tetrahedron, mixed spin | Hold position + attitude | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position not held (up to 1.46 m off), attitude not held (up to 180° off), spin up to 21.7 rad/s (23.8 in the 4 s before, 10.5 at the end). |
+| Tetrahedron, mixed spin | Hold position only | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.01 m off), attitude not held (up to 180° off), spin up to 32.2 rad/s (29.1 in the 4 s before, 30.2 at the end). |
+| Tetrahedron, mixed spin | Balance upright | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Tetrahedron, mixed spin, all one-way | Hold position + attitude | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position not held (up to 3.15 m off), attitude not held (up to 180° off), spin up to 90.3 rad/s (90.2 in the 4 s before, 90.3 at the end). |
+| Tetrahedron, mixed spin, all one-way | Hold position only | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.04 m off), attitude not held (up to 180° off), spin up to 798.0 rad/s (600.1 in the 4 s before, 798.0 at the end). |
+| Tetrahedron, mixed spin, all one-way | Balance upright | not available | There is no level hover to balance around: the closest the rotors can get to "carry 9.81 N and nothing else" still leaves 0.10 N of force and 0.97 N·m of torque unaccounted for. |
+| Cube, face-normal rotors | Hold position + attitude | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, face-normal rotors | Hold position only | POSITION ONLY | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
+| Cube, face-normal rotors | Balance upright | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, face-normal rotors, all one-way | Hold position + attitude | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position not held (up to 2.98 m off), attitude not held (up to 180° off), spin up to 90.0 rad/s (90.0 in the 4 s before, 90.0 at the end). |
+| Cube, face-normal rotors, all one-way | Hold position only | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.02 m off), attitude not held (up to 180° off), spin up to 783.9 rad/s (587.7 in the 4 s before, 783.9 at the end). |
+| Cube, face-normal rotors, all one-way | Balance upright | not available | There is no level hover to balance around: the closest the rotors can get to "carry 9.81 N and nothing else" still leaves 0.10 N of force and 0.97 N·m of torque unaccounted for. |
+| Cube, face-tangent rotors | Hold position + attitude | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, face-tangent rotors | Hold position only | POSITION ONLY | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
+| Cube, face-tangent rotors | Balance upright | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, face-tangent rotors, all one-way | Hold position + attitude | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position not held (up to 22.63 m off), attitude not held (up to 144° off), spin up to 0.3 rad/s (0.3 in the 4 s before, 0.2 at the end). |
+| Cube, face-tangent rotors, all one-way | Hold position only | UNSTABLE | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position not held (up to 110.61 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
+| Cube, face-tangent rotors, all one-way | Balance upright | not available | Level hover exists but leaves no room to correct: it cannot be held with every rotor at least 0.2% of its range away from its limits (rotor −x would sit at 0.00 N in a range of 0 to 15 N). |
+| Ring, tilted rotors | Hold position + attitude | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Ring, tilted rotors | Hold position only | POSITION ONLY | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
+| Ring, tilted rotors | Balance upright | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Ring, tilted rotors, all reversible | Hold position + attitude | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Ring, tilted rotors, all reversible | Hold position only | POSITION ONLY | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
+| Ring, tilted rotors, all reversible | Balance upright | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, corner rotors | Hold position + attitude | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, corner rotors | Hold position only | POSITION ONLY | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
+| Cube, corner rotors | Balance upright | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, corner rotors, all reversible | Hold position + attitude | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
+| Cube, corner rotors, all reversible | Hold position only | POSITION ONLY | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude not held (up to 180° off), spin up to 2.3 rad/s (2.3 in the 4 s before, 2.3 at the end). |
+| Cube, corner rotors, all reversible | Balance upright | HOLDS | Started upright and at rest, shoved after 1 s; 11 to 15 s after the shove: position held (up to 0.00 m off), attitude held (up to 0° off), spin up to 0.0 rad/s (0.0 in the 4 s before, 0.0 at the end). |
 <!-- END GENERATED -->
 
 Once the mixed-spin tetrahedron is tumbling its trajectory is very sensitive to small changes, so the numbers on
@@ -450,7 +452,7 @@ its hold-mode rows move whenever the code or the step size does.
 <!-- BEGIN GENERATED:vehicles -->
 ### Tetrahedron, same spin
 
-The original idea: a rotor at each vertex of a tetrahedron, thrusting straight out from the centre. All four rotors have the same handedness.
+The original idea: a rotor at each vertex of a tetrahedron, thrusting straight out from the centre, every rotor built with the same handedness.
 
 | Rotor | Position r (m) | Thrust axis n | Spin s | Reversible |
 |---|---|---|---|---|
@@ -476,19 +478,19 @@ Fz  [   0.577  -0.577  -0.577   0.577 ]
 - Wrench combinations fixed at zero (left null space): `0.100·Fx − 0.995·τx = 0`, `0.100·Fy − 0.995·τy = 0`, `0.100·Fz − 0.995·τz = 0`
 - Single components it can produce alone: none
 
-> 4 rotors, all reversible: fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
+> 4 rotors, all reversible. That is fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
 > The allocation matrix has rank 3: the rotors produce only 3 independent combinations of force and torque. 3 combinations are fixed at zero whatever the commands.
-> It has no resting point, upright or in any of the 200 orientations sampled: carrying its weight always leaves some force or torque over.
+> It has no resting point upright or in any of the 200 other orientations sampled: carrying its weight always leaves some force or torque over.
 
 With **all one-way** rotors instead:
 
-> 4 rotors, all one-way: fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
+> 4 rotors, all one-way. That is fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
 > The allocation matrix has rank 3: the rotors produce only 3 independent combinations of force and torque. 3 combinations are fixed at zero whatever the commands.
-> It has no resting point, upright or in any of the 200 orientations sampled: carrying its weight always leaves some force or torque over.
+> It has no resting point upright or in any of the 200 other orientations sampled: carrying its weight always leaves some force or torque over.
 
 ### Tetrahedron, mixed spin
 
-The same tetrahedron with two of the four rotors built with the opposite handedness.
+The same tetrahedron with half of its rotors built with the opposite handedness.
 
 | Rotor | Position r (m) | Thrust axis n | Spin s | Reversible |
 |---|---|---|---|---|
@@ -514,19 +516,19 @@ Fz  [   0.577  -0.577  -0.577   0.577 ]
 - Wrench combinations fixed at zero (left null space): `0.100·Fx − 0.995·τy = 0`, `0.100·Fy − 0.995·τx = 0`
 - Single components it can produce alone: ±Fz, ±τz
 
-> 4 rotors, all reversible: fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
+> 4 rotors, all reversible. That is fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
 > The allocation matrix has rank 4: the rotors produce only 4 independent combinations of force and torque. 2 combinations are fixed at zero whatever the commands.
-> Upright, it has a resting point: rotor commands that carry its weight and leave no other force or torque. It has one in none of the 200 tilted orientations sampled, so it cannot sit still at a chosen tilt. Whether it can be kept at its resting point is up to the controller, not the matrix: try "Balance upright".
+> Upright, it has a resting point: rotor commands that carry its weight and leave no other force or torque. It has none in the 200 other orientations sampled, so it cannot sit still at whatever tilt is chosen. Whether it can be kept at a resting point is up to the controller, not the matrix: try the balance controller.
 
 With **all one-way** rotors instead:
 
-> 4 rotors, all one-way: fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
+> 4 rotors, all one-way. That is fewer than the 6 components of force and torque a rigid body has, so they cannot set all 6 independently at any instant, whatever the controller.
 > The allocation matrix has rank 4: the rotors produce only 4 independent combinations of force and torque. 2 combinations are fixed at zero whatever the commands.
-> It has no resting point, upright or in any of the 200 orientations sampled: carrying its weight always leaves some force or torque over.
+> It has no resting point upright or in any of the 200 other orientations sampled: carrying its weight always leaves some force or torque over.
 
 ### Cube, face-normal rotors
 
-A rotor in the middle of each face of a cube, thrusting straight out through the face, like the tetrahedron's radial rotors. Because every thrust line passes through the centre, the only source of torque is rotor reaction; opposite rotors have opposite handedness.
+A rotor in the middle of each face of a cube, thrusting straight out through the face, like the tetrahedron's radial rotors. Every thrust line passes through the centre, so there are no lever arms: any torque has to come from rotor reaction. Opposite rotors have opposite handedness.
 
 | Rotor | Position r (m) | Thrust axis n | Spin s | Reversible |
 |---|---|---|---|---|
@@ -554,15 +556,15 @@ Fz  [   0.000   0.000   0.000   0.000   1.000  -1.000 ]
 - Wrench combinations fixed at zero (left null space): none
 - Single components it can produce alone: ±Fx, ±Fy, ±Fz, ±τx, ±τy, ±τz
 
-> 6 rotors, all reversible: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 10.00; 1 would mean every direction costs the same rotor effort).
+> 6 rotors, all reversible. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 10.00; 1 would mean every direction is equally cheap in rotor effort).
 > Because the rotors reverse, every force-and-torque direction is reachable in both senses.
 > In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits.
 
 With **all one-way** rotors instead:
 
-> 6 rotors, all one-way: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 10.00; 1 would mean every direction costs the same rotor effort).
+> 6 rotors, all one-way. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 10.00; 1 would mean every direction is equally cheap in rotor effort).
 > But 6 of the rotors only push one way, and that is not enough to reach every direction: the reachable wrenches form a cone, not the whole space (for example it cannot produce Fx alone in either sense, Fy alone in either sense, Fz alone in either sense).
 > It can carry its weight with 5% of it to spare in every direction in none of the 200 orientations sampled; upright is not one of them.
 
@@ -596,21 +598,21 @@ Fz  [   0.000   0.000   1.000   1.000   0.000   0.000 ]
 - Wrench combinations fixed at zero (left null space): none
 - Single components it can produce alone: ±Fx, ±Fy, ±Fz, ±τx, ±τy, ±τz
 
-> 6 rotors, all reversible: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.15; 1 would mean every direction costs the same rotor effort).
+> 6 rotors, all reversible. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.15; 1 would mean every direction is equally cheap in rotor effort).
 > Because the rotors reverse, every force-and-torque direction is reachable in both senses.
 > In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits.
 
 With **all one-way** rotors instead:
 
-> 6 rotors, all one-way: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.15; 1 would mean every direction costs the same rotor effort).
+> 6 rotors, all one-way. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.15; 1 would mean every direction is equally cheap in rotor effort).
 > But 6 of the rotors only push one way, and that is not enough to reach every direction: the reachable wrenches form a cone, not the whole space (for example it cannot produce −Fx alone, −Fy alone, −Fz alone).
 > It can carry its weight with 5% of it to spare in every direction in 21 of the 200 orientations sampled; upright is not one of them. Those are the orientations in which gravity loads every rotor, so each can both add and shed thrust.
 
-### Seven one-way rotors
+### Ring, tilted rotors
 
-Seven ordinary one-way rotors on a ring, each tilted in its own direction. The tilts were found by a numerical search (scripts/design-search.ts); it is not pretty, but it is the smallest number of one-way rotors worth trying.
+Rotors evenly spaced on a ring, each tilted in its own direction. The tilts were found by a numerical search for a layout that does not need its rotors to reverse (scripts/design-search.ts).
 
 | Rotor | Position r (m) | Thrust axis n | Spin s | Reversible |
 |---|---|---|---|---|
@@ -639,21 +641,21 @@ Fz  [   0.053   0.926  -0.553  -0.548   0.862   0.249  -0.983 ]
 - Wrench combinations fixed at zero (left null space): none
 - Single components it can produce alone: ±Fx, ±Fy, ±Fz, ±τx, ±τy, ±τz
 
-> 7 rotors, all one-way: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.40; 1 would mean every direction costs the same rotor effort).
+> 7 rotors, all one-way. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.40; 1 would mean every direction is equally cheap in rotor effort).
 > Even though the rotors only push one way, every force-and-torque direction is reachable: the rotors can all push against each other at once with no net effect, and steer by easing off.
 > In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits.
 
 With **all reversible** rotors instead:
 
-> 7 rotors, all reversible: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.40; 1 would mean every direction costs the same rotor effort).
+> 7 rotors, all reversible. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 1.40; 1 would mean every direction is equally cheap in rotor effort).
 > Because the rotors reverse, every force-and-torque direction is reachable in both senses.
 > In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits.
 
-### Eight one-way rotors
+### Cube, corner rotors
 
-Eight ordinary one-way rotors at the corners of a cube, each thrusting along a face diagonal, square to the line from the centre to its corner.
+A rotor at each corner of a cube, thrusting along a face diagonal, square to the line from the centre to its corner. Also found by a search for a layout that does not need its rotors to reverse.
 
 | Rotor | Position r (m) | Thrust axis n | Spin s | Reversible |
 |---|---|---|---|---|
@@ -683,15 +685,15 @@ Fz  [  -0.707  -0.707   0.707   0.707   0.707   0.707  -0.707  -0.707 ]
 - Wrench combinations fixed at zero (left null space): none
 - Single components it can produce alone: ±Fx, ±Fy, ±Fz, ±τx, ±τy, ±τz
 
-> 8 rotors, all one-way: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 2.34; 1 would mean every direction costs the same rotor effort).
+> 8 rotors, all one-way. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 2.34; 1 would mean every direction is equally cheap in rotor effort).
 > Even though the rotors only push one way, every force-and-torque direction is reachable: the rotors can all push against each other at once with no net effect, and steer by easing off.
 > In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits.
 
 With **all reversible** rotors instead:
 
-> 8 rotors, all reversible: enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
-> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 2.34; 1 would mean every direction costs the same rotor effort).
+> 8 rotors, all reversible. That is enough in number to set all 6 components of force and torque independently, if they are arranged to be independent.
+> The allocation matrix has rank 6: the rotors' contributions are independent in all 6 directions (condition number 2.34; 1 would mean every direction is equally cheap in rotor effort).
 > Because the rotors reverse, every force-and-torque direction is reachable in both senses.
 > In all 200 orientations sampled it can carry its weight with at least 5% of it to spare in every direction, inside its thrust limits.
 

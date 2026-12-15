@@ -4,7 +4,7 @@ import { BalanceDesign } from './balance';
 import { ControlModeId, Simulation, TIME_STEP } from './Simulation';
 
 /**
- * The shove test: fly a vehicle in a mode from upright hover, shove it,
+ * The shove test: start a vehicle upright and at rest in a mode, shove it,
  * and measure what happens. The verdict shown next to each mode in the UI
  * is derived from these measurements; nobody types "stable" or "unstable".
  *
@@ -75,6 +75,8 @@ export class ProbeRun {
     private step = 0;
     private readonly steps = Math.round(PROBE.duration / TIME_STEP);
     private readonly kickStep = Math.round(PROBE.kickTime / TIME_STEP);
+    private readonly earlierStart = Math.round((0.5 * PROBE.duration) / TIME_STEP);
+    private readonly finalStart = Math.round((0.75 * PROBE.duration) / TIME_STEP);
     private earlier = emptyWindow(0.5 * PROBE.duration, 0.75 * PROBE.duration);
     private final = emptyWindow(0.75 * PROBE.duration, PROBE.duration);
     private peak = 0;
@@ -99,7 +101,7 @@ export class ProbeRun {
             const limits = sim.allocator.limitState(sim.commands);
             if (limits.some(s => s === 'max' || s === 'min')) this.atLimit++;
             if (limits.some(s => s === 'floor')) this.atZero++;
-            const window = sim.time > this.final.from ? this.final : sim.time > this.earlier.from ? this.earlier : null;
+            const window = this.step >= this.finalStart ? this.final : this.step >= this.earlierStart ? this.earlier : null;
             if (window) {
                 window.positionError = Math.max(window.positionError, p);
                 window.attitudeError = Math.max(window.attitudeError, sim.attitudeError());
@@ -122,7 +124,7 @@ export class ProbeRun {
         else if (positionHeld) verdict = 'position-only';
         else verdict = 'fails';
 
-        const span = `${(final.from - PROBE.kickTime).toFixed(0)} to ${(final.to - PROBE.kickTime).toFixed(0)} s after a shove from upright hover`;
+        const span = `Started upright and at rest, shoved after ${PROBE.kickTime} s; ${(final.from - PROBE.kickTime).toFixed(0)} to ${(final.to - PROBE.kickTime).toFixed(0)} s after the shove`;
         const summary =
             `${span}: position ${positionHeld ? 'held' : 'not held'} (up to ${final.positionError.toFixed(2)} m off), ` +
             `attitude ${attitudeHeld ? 'held' : 'not held'} (up to ${deg(final.attitudeError).toFixed(0)}° off), ` +

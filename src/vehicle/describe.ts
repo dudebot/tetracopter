@@ -42,15 +42,15 @@ export function capabilitySentences(a: AllocationAnalysis): string[] {
         (a.oneWayCount === 0 ? ', all reversible' : a.reversibleCount === 0 ? ', all one-way' : ` (${a.oneWayCount} one-way)`);
 
     if (a.rotorCount < WRENCH_DIMENSION) {
-        out.push(`${rotorWords}: fewer than the ${WRENCH_DIMENSION} components of force and torque a rigid body has, so they cannot set all ${WRENCH_DIMENSION} independently at any instant, whatever the controller.`);
+        out.push(`${rotorWords}. That is fewer than the ${WRENCH_DIMENSION} components of force and torque a rigid body has, so they cannot set all ${WRENCH_DIMENSION} independently at any instant, whatever the controller.`);
     } else {
-        out.push(`${rotorWords}: enough in number to set all ${WRENCH_DIMENSION} components of force and torque independently, if they are arranged to be independent.`);
+        out.push(`${rotorWords}. That is enough in number to set all ${WRENCH_DIMENSION} components of force and torque independently, if they are arranged to be independent.`);
     }
 
     if (missing > 0) {
         out.push(`The allocation matrix has rank ${a.rank}: the rotors produce only ${a.rank} independent combinations of force and torque. ${missing} ${missing === 1 ? 'combination is' : 'combinations are'} fixed at zero whatever the commands.`);
     } else {
-        out.push(`The allocation matrix has rank ${a.rank}: the rotors' contributions are independent in all ${WRENCH_DIMENSION} directions (condition number ${formatCondition(a.conditionNumber)}; 1 would mean every direction costs the same rotor effort).`);
+        out.push(`The allocation matrix has rank ${a.rank}: the rotors' contributions are independent in all ${WRENCH_DIMENSION} directions (condition number ${formatCondition(a.conditionNumber)}; 1 would mean every direction is equally cheap in rotor effort).`);
     }
 
     if (missing === 0) {
@@ -74,10 +74,18 @@ export function capabilitySentences(a: AllocationAnalysis): string[] {
                 (a.authorityUpright ? ', upright included.' : '; upright is not one of them.') +
                 (a.authoritySamples > 0 ? ' Those are the orientations in which gravity loads every rotor, so each can both add and shed thrust.' : ''));
         }
-    } else if (a.restsUpright) {
-        out.push(`Upright, it has a resting point: rotor commands that carry its weight and leave no other force or torque. It has one in ${formatSamples(a.restingSamples, a.samples)} tilted orientations sampled, so it cannot sit still at a chosen tilt. Whether it can be kept at its resting point is up to the controller, not the matrix: try "Balance upright".`);
     } else {
-        out.push(`It has no resting point, upright or in any of the ${a.samples} orientations sampled: carrying its weight always leaves some force or torque over.`);
+        const others = `${formatSamples(a.restingSamples, a.samples)} other orientations sampled`;
+        if (a.restsUpright) {
+            out.push('Upright, it has a resting point: rotor commands that carry its weight and leave no other force or torque. ' +
+                (a.restingSamples === 0 ? `It has none in the ${a.samples} other orientations sampled` : `It has one in ${others}`) +
+                (a.restingSamples < a.samples ? ', so it cannot sit still at whatever tilt is chosen.' : '.') +
+                ' Whether it can be kept at a resting point is up to the controller, not the matrix: try the balance controller.');
+        } else if (a.restingSamples > 0) {
+            out.push(`Upright, it has no resting point: carrying its weight there always leaves some force or torque over. It has one in ${others}.`);
+        } else {
+            out.push(`It has no resting point upright or in any of the ${a.samples} other orientations sampled: carrying its weight always leaves some force or torque over.`);
+        }
     }
     return out;
 }

@@ -90,9 +90,34 @@ try {
     await probesDone();
     await page.$eval('#rotors input', i => { i.value = '5'; i.dispatchEvent(new Event('input', { bubbles: true })); });
     await page.waitForTimeout(500);
-    console.log(`manual: first slider set to 5 -> commands [${(await state()).commands.map(c => c.toFixed(1))}]`);
+    const manual = await state();
+    console.log(`manual: first slider set to 5 -> commands [${manual.commands.map(c => c.toFixed(1))}]`);
+    if (Math.abs(manual.commands[0] - 5) > 1e-9) problems.push(`manual slider set to 5 but the command is ${manual.commands[0]}`);
+    await page.keyboard.press('KeyR');
+    await page.waitForTimeout(300);
+    const sliderAfterReset = await page.$eval('#rotors input', i => i.value);
+    console.log(`manual: after Reset the slider reads ${sliderAfterReset} and the command is ${(await state()).commands[0].toFixed(1)}`);
+    if (Number(sliderAfterReset) !== 0) problems.push(`after Reset the manual slider still reads ${sliderAfterReset}`);
+
+    // A focused slider keeps its arrow keys; they must not fly the craft.
+    await page.focus('#rotors input');
+    const before = await state();
+    await page.keyboard.down('ArrowRight'); await page.waitForTimeout(300); await page.keyboard.up('ArrowRight');
+    const sliderAfterArrow = await page.$eval('#rotors input', i => i.value);
+    const after = await state();
+    console.log(`manual: ArrowRight on the focused slider -> slider ${sliderAfterArrow}, target moved ${Math.hypot(...after.target.map((x, i) => x - before.target[i])).toFixed(3)} m`);
+    if (Number(sliderAfterArrow) <= 0) problems.push('ArrowRight on a focused slider did not move it');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+
+    // The address bar is live.
+    await page.evaluate(() => { location.hash = 'v=tetra-alternating&r=as-designed&m=balance'; });
+    await page.waitForTimeout(300);
+    const hashed = await state();
+    console.log(`hash change -> ${hashed.vehicle}/${hashed.rotorType}/${hashed.mode}`);
+    if (hashed.vehicle !== 'tetra-alternating' || hashed.mode !== 'balance') problems.push('changing the URL hash did not change the selection');
 
     // Fly each vehicle with the keyboard in "hold" and report how well it follows.
+    await page.click('#overrides button[data-override="as-designed"]');
     for (const vehicle of vehicles) {
         await page.click(`#vehicles button[data-vehicle="${vehicle}"]`);
         await page.click('#modes button[data-mode="hold"]');
@@ -106,6 +131,10 @@ try {
         await probesDone();
         await page.screenshot({ path: `${outDir}/${label}-${vehicle}.png` });
         const verdict = await page.$eval('#verdict', e => e.textContent.slice(0, 40)).catch(() => '');
+        // The page's own verdict and what just happened under the keys must agree for a craft the page says HOLDS.
+        if (verdict.startsWith('HOLDS') && (settled.positionError > 0.05 || settled.attitudeError > 0.05)) {
+            problems.push(`${vehicle}: page says HOLDS but after flying it is ${settled.positionError.toFixed(3)} m and ${(settled.attitudeError * 180 / Math.PI).toFixed(1)}° off`);
+        }
         console.log(`${vehicle.padEnd(18)} rank ${settled.rank} | hover 1 s: pos err ${hover.positionError.toFixed(3)} m, att err ${(hover.attitudeError * 180 / Math.PI).toFixed(1)}°` +
             ` | after 12 keys the target is at (${flown.target.map(x => x.toFixed(2))})` +
             ` | 4 s hands-off: pos err ${settled.positionError.toFixed(3)} m, att err ${(settled.attitudeError * 180 / Math.PI).toFixed(1)}°, spin ${settled.spinRate.toFixed(1)} rad/s | page says: ${verdict}`);
@@ -123,6 +152,7 @@ try {
         const s = await state();
         await page.screenshot({ path: `${outDir}/${label}-tetra-alternating-balance.png` });
         const verdict = await page.$eval('#verdict', e => e.textContent.slice(0, 40)).catch(() => '');
+        if (s.positionError > 0.05 || s.spinRate > 0.05) problems.push(`tetra-alternating in balance did not recover: ${s.positionError.toFixed(3)} m off, spinning ${s.spinRate.toFixed(2)} rad/s`);
         console.log(`tetra-alternating in balance: target at (${s.target.map(x => x.toFixed(2))}), craft at (${s.position.map(x => x.toFixed(2))}), pos err ${s.positionError.toFixed(3)} m, spin ${s.spinRate.toFixed(2)} rad/s after keys, a shove and 6 s | page says: ${verdict}`);
     } else {
         problems.push('balance mode is disabled for tetra-alternating');

@@ -1,7 +1,9 @@
 /**
  * Headless behaviour check. No browser, no rendering: the same Simulation
- * class the page uses, driven from a script. Prints what each vehicle does;
- * it asserts nothing, so read the numbers.
+ * class the page uses, driven from a script. It prints what each vehicle
+ * does; read the numbers. It exits with an error only if the allocator
+ * check (section 7), a known-bad case (section 9) or one of the
+ * theory-versus-flight expectations (section 10) fails.
  *
  *   npm run verify
  */
@@ -11,7 +13,7 @@ import { applyRotorOverride, ROTOR_OVERRIDES, VehicleConfig } from '../src/vehic
 import { MODES, NO_INPUT, PilotInput, Simulation, TIME_STEP } from '../src/sim/Simulation';
 import { designBalance } from '../src/sim/balance';
 import { PROBE, runProbe, VERDICT_LABEL } from '../src/sim/probe';
-import { boundedGradient, matVec, norm, prepareBoundedLeastSquares, solveBoundedDetailed, solveBoundedLeastSquares, svd } from '../src/math/linalg';
+import { boundedGradient, matVec, norm, prepareBoundedLeastSquares, pseudoSolve, solveBoundedDetailed, solveBoundedLeastSquares, svd } from '../src/math/linalg';
 import { Quaternion } from '../src/math/quaternion';
 import { Vector3 } from '../src/math/vector3';
 
@@ -109,7 +111,8 @@ console.log('\nMixed-spin tetrahedron in "balance upright", keys that mode can h
     for (let i = 0; i < 11000; i++) {
         sim.step({ ...NO_INPUT, ...(keys[Math.floor(i / 1000)] || {}) });
         worst = Math.max(worst, sim.positionError());
-        worstTilt = Math.max(worstTilt, sim.attitudeError());
+        const q = sim.orientation;
+        worstTilt = Math.max(worstTilt, Math.acos(Math.max(-1, Math.min(1, 1 - 2 * (q.x * q.x + q.y * q.y)))));
     }
     const t = sim.targetPosition, p = sim.position;
     console.log(`  target (${n(t.x, 6, 2)},${n(t.y, 6, 2)},${n(t.z, 6, 2)}) craft (${n(p.x, 6, 2)},${n(p.y, 6, 2)},${n(p.z, 6, 2)}) end pos err${n(sim.positionError())} att err${n(deg(sim.attitudeError()), 7, 2)}° | worst lag${n(worst)} m, worst lean${n(deg(worstTilt), 6, 1)}°`);
@@ -184,7 +187,7 @@ pitch should oscillate at λ, roll should grow like exp(λ·t), λ = sqrt(κ·m�
 }
 
 // ----------------------------------- 6. what the rotors could not deliver
-section(`6. THEORY CHECK: when no rotor is on a limit, what a craft fails to deliver is what no command can produce
+section(`6. THEORY CHECK: what a craft fails to deliver is what no command can produce
 One step of "hold" from a displaced, tilted, moving state. shortfall = requested − delivered.
 "inside reachable space" is the part of the shortfall lying in the column space of A: zero means the
 rotors delivered everything they could and missed only what no rotor command can produce.`);
@@ -198,7 +201,7 @@ for (const base of CONFIGS) {
     const short = sim.requestedWrench.map((x, i) => x - sim.achievedWrench[i]);
     const { range } = svd(sim.allocator.A);
     const inside = range.map(b => b.reduce((s, x, i) => s + x * short[i], 0));
-    console.log(`  ${base.name.padEnd(28)} requested [${sim.requestedWrench.map(x => n(x, 7, 2)).join('')} ]  shortfall${n(norm(short), 8, 4)}  inside reachable space${n(norm(inside), 9, 5)}  saturated: ${sim.allocator.limitState(sim.commands).some(s => s === 'max' || s === 'min')}`);
+    console.log(`  ${base.name.padEnd(28)} requested [${sim.requestedWrench.map(x => n(x, 7, 2)).join('')} ]  shortfall${n(norm(short), 8, 4)}  inside reachable space${n(norm(inside), 9, 5)}  rotor on a limit: ${sim.allocator.limitState(sim.commands).some(s => s === 'max' || s === 'min')}, one-way rotor at zero: ${sim.allocator.limitState(sim.commands).some(s => s === 'floor')}`);
 }
 
 // ------------------------------------------------------- 7. allocator check
@@ -331,6 +334,76 @@ A line ending in WRONG makes this script exit with an error.`);
     const before = spin.spinRate();
     for (let i = 0; i < 16000; i++) spin.step();
     check('free spin about unequal inertias, 16 s: spin rate (rad/s; explicit Euler gave 156.4)', spin.spinRate().toFixed(2), before.toFixed(2));
+
+    // Found by the second review.
+    // The optimality tolerance was scaled by the largest entry of Aᵀw, so one huge component excused a real violation elsewhere.
+    const lop = prepareBoundedLeastSquares([[1, -2, 0], [0, 1, 0], [0, 0, 2e6]], [0, 0, 0], [15, 15, 15], 1e-9);
+    const lopW = [1, -1, 2e6];
+    const lopU = solveBoundedDetailed(lop, lopW);
+    check('bounded least squares with one huge row: residual² (1.00 is optimal, 2.00 was returned)', (norm(matVec(lop.A, lopU.u).map((x, i) => x - lopW[i])) ** 2).toFixed(2), '1.00');
+    check('bounded least squares with one huge row: certified', String(lopU.converged), 'true');
+
+    // The one-way test still depended on a ridge: a null vector whose one-way entry is tiny but positive was missed...
+    const sevenTiny = {
+        ...normal,
+        rotors: [
+            ...normal.rotors.map((r, i) => (i === 0 ? { ...r, reversible: false } : r)),
+            { label: 'extra', position: [-0.000001, 1, 0] as [number, number, number], axis: [-0.000001, 1, 0] as [number, number, number], spin: 1 as const, reversible: true },
+        ],
+    };
+    check('seven rotors, balancing null vector with a one-way entry near 1e-6: every direction reachable', String(analyseAllocation(sevenTiny).omnidirectional), 'true');
+    // ...and huge commands elsewhere loosened the sign tolerance on the one-way rotor enough to accept −0.5 N from it.
+    const loose = {
+        ...normal,
+        torqueRatio: 1e-8,
+        rotors: [
+            ...normal.rotors.map((r, i) => (i === 0 ? { ...r, position: [1, 0, 1] as [number, number, number], reversible: false }
+                : i === 1 ? { ...r, position: [-1, 0, 1] as [number, number, number] } : r)),
+            { ...normal.rotors[2], label: 'copy' },
+        ],
+    };
+    const fx = analyseAllocation(loose).axes[0];
+    check('seven rotors needing −0.5 N from a one-way rotor to make −Fx: −Fx reachable', String(fx.minus), 'false');
+
+    // The balance design projected onto the hover solutions without regard to limits and then gave up
+    // if the projection fell outside them, although other hover commands were inside.
+    const ring = need('ring-tilted');
+    check('ring with thrust limit 5.6 N: balance regulator available', String(designBalance({ ...ring, maxThrust: 5.6 }).available), 'true');
+
+    // Balance mode took its heading from the target's nose; pitching the target through vertical flipped it by 180°.
+    const tetra = new Simulation(mixed, 'balance');
+    for (let i = 0; i < 4000; i++) tetra.step({ ...NO_INPUT, pitch: i < 1500 ? 1 : 0 });
+    const nose = tetra.orientation.rotateVector({ x: 1, y: 0, z: 0 });
+    check('balance mode after pitching the target past vertical: craft heading (deg)', (deg(Math.atan2(nose.y, nose.x)) + 0).toFixed(0).replace('-0', '0'), '0');
+
+    check('pseudo-solve of a zero matrix keeps the input dimension', String(pseudoSolve(svd([[0, 0]]), [1]).length), '2');
+    check('rank of a rank-one matrix with entries of 1e80', String(svd([[1e80, 1e80], [1e80, 1e80]]).rank), '1');
+}
+
+// ------------------------------------------------ 10. theory versus flight
+section(`10. DOES THE FLIGHT AGREE WITH THE MATRIX?
+For every vehicle and rotor type, three expectations that follow from the theory, checked against the shove test:
+  a. every wrench direction reachable  =>  "hold position + attitude" HOLDS
+  b. rank below six                    =>  "hold position + attitude" does not HOLD
+  c. balance regulator available       =>  "balance upright" HOLDS
+A line ending in WRONG makes this script exit with an error.`);
+for (const base of CONFIGS) {
+    for (const v of variants(base)) {
+        const a = analyseAllocation(v.config);
+        const balance = designBalance(v.config);
+        const hold = runProbe(v.config, 'hold', balance).verdict;
+        const lines: string[] = [];
+        let ok = true;
+        if (a.omnidirectional) { lines.push(`a: ${VERDICT_LABEL[hold]}`); ok = ok && hold === 'holds'; }
+        if (a.rank < 6) { lines.push(`b: ${VERDICT_LABEL[hold]}`); ok = ok && hold !== 'holds'; }
+        if (balance.available) {
+            const b = runProbe(v.config, 'balance', balance).verdict;
+            lines.push(`c: ${VERDICT_LABEL[b]}`);
+            ok = ok && b === 'holds';
+        }
+        if (!ok) failures++;
+        console.log(`  ${ok ? 'ok   ' : 'WRONG'} ${(v.config.name + ' [' + v.label + ']').padEnd(44)} rank ${a.rank}, all directions ${a.omnidirectional}, balance available ${balance.available} -> ${lines.join(', ') || 'no expectation applies'}`);
+    }
 }
 
 if (failures) {

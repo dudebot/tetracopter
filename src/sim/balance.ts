@@ -1,4 +1,4 @@
-import { Mat, Vec, matMul, matVec, norm, pseudoSolve, svd, transpose, zeros } from '../math/linalg';
+import { Mat, Vec, matMul, matVec, norm, prepareBoundedLeastSquares, solveBoundedLeastSquares, transpose, zeros } from '../math/linalg';
 import { buildAllocationMatrix, GRAVITY, thrustLimits } from '../vehicle/allocation';
 import { VehicleConfig } from '../vehicle/types';
 
@@ -16,6 +16,9 @@ import { VehicleConfig } from '../vehicle/types';
 
 /** State weights: position error (m), velocity (m/s), tilt (rad), angular rate (rad/s). Input weight per newton. */
 export const BALANCE_WEIGHTS = { position: 4, velocity: 1, attitude: 4, rate: 0.2, thrust: 0.05 };
+
+/** Room every rotor must have on both sides of its hover command, as a fraction of its range. */
+export const HOVER_ROOM = 0.002;
 
 /** Step used to discretise the linear model for the Riccati iteration, seconds. */
 const DESIGN_STEP = 0.01;
@@ -53,8 +56,8 @@ function invert(M: Mat): Mat | null {
     return aug.map(row => row.slice(n));
 }
 
-const unavailable = (reason: string, hoverCommands: Vec = []): BalanceDesign =>
-    ({ available: false, reason, hoverCommands, gain: [], iterations: 0 });
+const unavailable = (reason: string, hoverCommands: Vec = [], iterations = 0): BalanceDesign =>
+    ({ available: false, reason, hoverCommands, gain: [], iterations });
 
 export function designBalance(config: VehicleConfig): BalanceDesign {
     const A = buildAllocationMatrix(config);
@@ -62,30 +65,38 @@ export function designBalance(config: VehicleConfig): BalanceDesign {
     const { lower, upper } = thrustLimits(config);
     const weight = config.mass * GRAVITY;
 
-    // 1. A place to rest: commands that carry the weight with no other force or torque.
-    //    Among all such commands take the one closest to the middle of each rotor's range,
-    //    so the regulator has room to move every rotor both ways.
-    const decomposition = svd(A);
+    // 1. A place to rest: commands that carry the weight with no other force or torque, and that
+    //    leave every rotor some room on both sides. Among those, take the commands closest to the
+    //    middle of each rotor's range: minimise |u − middle|² subject to A u = hover wrench (imposed
+    //    by a heavy weight) inside the limits shrunk by the required room.
     const hoverWrench = [0, 0, weight, 0, 0, 0];
-    const u0 = pseudoSolve(decomposition, hoverWrench);
-    const leftover = matVec(A, u0).map((x, i) => x - hoverWrench[i]);
-    if (norm(leftover) > 1e-8 * weight) {
+    const room = lower.map((lo, i) => HOVER_ROOM * (upper[i] - lo));
+    const middle = lower.map((lo, i) => (lo + upper[i]) / 2);
+    const heavy = 1e6;
+    const stacked: Mat = [
+        ...A.map(row => row.map(x => x * heavy)),
+        ...Array.from({ length: N }, (_, i) => Array.from({ length: N }, (_, j) => (i === j ? 1 : 0))),
+    ];
+    const target = [...hoverWrench.map(x => x * heavy), ...middle];
+    const solve = (shrink: Vec) => solveBoundedLeastSquares(
+        prepareBoundedLeastSquares(stacked, lower.map((lo, i) => lo + shrink[i]), upper.map((hi, i) => hi - shrink[i]), 1e-12), target);
+    const leftoverOf = (u: Vec) => matVec(A, u).map((x, i) => x - hoverWrench[i]);
+
+    const anywhere = solve(room.map(() => 0));
+    const leftover = leftoverOf(anywhere);
+    if (norm(leftover) > 1e-6 * weight) {
         const force = norm(leftover.slice(0, 3)), torque = norm(leftover.slice(3));
         return unavailable(
             `There is no level hover to balance around: the closest the rotors can get to "carry ${weight.toFixed(2)} N and nothing else" ` +
             `still leaves ${force.toFixed(2)} N of force and ${torque.toFixed(2)} N·m of torque unaccounted for.`);
     }
-    const middle = lower.map((lo, i) => (lo + upper[i]) / 2);
-    for (const z of decomposition.nullSpace) {
-        let c = 0;
-        for (let i = 0; i < N; i++) c += z[i] * (middle[i] - u0[i]);
-        for (let i = 0; i < N; i++) u0[i] += c * z[i];
-    }
-    const outside = u0.findIndex((u, i) => u <= lower[i] || u >= upper[i]);
-    if (outside >= 0) {
+    const u0 = solve(room);
+    if (norm(leftoverOf(u0)) > 1e-6 * weight) {
+        const tight = anywhere.reduce((worst, u, i) =>
+            (Math.min(u - lower[i], upper[i] - u) < Math.min(anywhere[worst] - lower[worst], upper[worst] - anywhere[worst]) ? i : worst), 0);
         return unavailable(
-            `Level hover needs ${u0[outside].toFixed(2)} N from rotor ${config.rotors[outside].label}, ` +
-            `which is at or beyond its range of ${lower[outside]} to ${upper[outside]} N, leaving it no room to correct in both senses.`, u0);
+            `Level hover exists but leaves no room to correct: it cannot be held with every rotor at least ${(100 * HOVER_ROOM).toFixed(1)}% of its range ` +
+            `away from its limits (rotor ${config.rotors[tight].label} would sit at ${anywhere[tight].toFixed(2)} N in a range of ${lower[tight]} to ${upper[tight]} N).`, anywhere);
     }
 
     // 2. Linear model about that hover. State x = [position error; velocity error; tilt; angular rate],
@@ -149,8 +160,8 @@ export function designBalance(config: VehicleConfig): BalanceDesign {
     }
     if (!converged) {
         return unavailable(
-            `No feedback on these rotors can balance it: the regulator design did not settle in ${iterations} iterations, ` +
-            'which happens when some motion of the craft can be neither steered nor left to die out.', u0);
+            `The regulator design did not settle within ${iterations} iterations, so no regulator is offered. That happens when some motion ` +
+            'of the craft can be neither steered nor left to die out, and it can also happen when the craft is steerable only very weakly.', u0, iterations);
     }
     return { available: true, reason: '', hoverCommands: u0, gain, iterations };
 }

@@ -42,6 +42,7 @@ export class DroneModel extends THREE.Group {
             for (const m of [nose.line.material, nose.cone.material] as THREE.Material[]) { m.transparent = true; m.opacity = 0.5; }
         }
         this.add(nose);
+        this.disposables.push(nose);
         if (ghost) return;
 
         const centre = new THREE.Mesh(track(new THREE.SphereGeometry(0.07)), track(new THREE.MeshPhongMaterial({ color: 0xffffff })));
@@ -92,12 +93,12 @@ export class DroneModel extends THREE.Group {
         this.arrows.forEach((arrow, i) => {
             const u = commands[i];
             const length = Math.abs(u) * ARROW_SCALE;
+            (this.discs[i].material as THREE.MeshPhongMaterial).emissiveIntensity = 0.15 + Math.min(0.85, Math.abs(u) * 0.06);
             if (!this.showThrust || length < 0.02) { arrow.visible = false; return; }
             arrow.visible = true;
             arrow.setDirection(u >= 0 ? this.axes[i] : this.axes[i].clone().negate());
             arrow.setLength(length, Math.min(0.2, length * 0.5), Math.min(0.12, length * 0.3));
             arrow.setColor(atLimit[i] ? SATURATED_COLOUR : u >= 0 ? 0xffe14d : REVERSE_COLOUR);
-            (this.discs[i].material as THREE.MeshPhongMaterial).emissiveIntensity = 0.15 + Math.min(0.85, Math.abs(u) * 0.06);
         });
     }
 

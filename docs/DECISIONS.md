@@ -14,8 +14,10 @@ Dated entries, newest first. Each should make sense to someone reading it cold i
   tetrahedron and shows that the radial idea works with six rotors of the right handedness, but it gets all its
   torque from rotor reaction and is weak in torque. Face-tangent (thrust along the face) gets torque from lever
   arms and is the one to build. The page's condition number shows the difference.
-- **Seven and eight one-way rotors ship** because they complete the one-way lesson: six one-way rotors fail, seven
-  is the minimum that can work, eight can be made symmetric. Their axes came from `scripts/design-search.ts`.
+- **Two layouts built for one-way rotors ship** (a tilted ring and cube corners) because they complete the one-way
+  lesson: six one-way rotors cannot reach every direction, seven is the minimum that can, eight can be made
+  symmetric. Their axes came from `scripts/design-search.ts`. Their names and descriptions deliberately say nothing
+  about rotor type or capability; the page computes both.
 - **One body for every vehicle**, with the original simulator's mass, inertia, reaction-torque ratio and thrust
   limit. The inertia is unrealistically small for a two-metre frame. It was kept so the tetrahedron behaves as it
   always did; changing it would change every number in the docs but none of the conclusions.
@@ -33,10 +35,29 @@ Dated entries, newest first. Each should make sense to someone reading it cold i
   now run the identical simulation.
 - **Keys changed.** WASD, Space/Shift, arrows and Q/E fly the target, so Space no longer pauses (P does) and S no
   longer selects a mode. Page Up/Down are gone.
-- **No test framework.** `npm run verify` prints behaviour and exits non-zero only on its section 9, a list of
-  specific cases that an earlier version of this code got wrong.
+- **No test framework.** `npm run verify` prints behaviour. It exits non-zero on three things only: the allocator
+  optimality check (section 7), a list of specific cases that an earlier version of this code got wrong (section 9),
+  and a check that each shove-test verdict agrees with what the allocation matrix predicts (section 10).
+- **The deploy script builds its commit inside this repository** (`scripts/deploy.sh`) instead of running `git init`
+  inside `dist/`, so the published commit carries this repository's configured author rather than whatever the
+  machine's global git identity happens to be.
 
 ### Open, not done
+
+- **The analysis is reliable for sensibly scaled layouts, not for arbitrary ones.** Two independent reviews
+  recomputed every shipped number (ranks, reachability, hover counts, regulator gains) and they hold. But the
+  feasibility tests rest on a ridge-regularised bounded least-squares solver with fixed tolerances. Known weak
+  spots, none of which affect the shipped vehicles: (a) "every direction reachable" and the signed-axis grid are
+  exact when the null space has dimension zero or one, and solver-based beyond that, so a layout with eight or more
+  rotors and entries spanning many orders of magnitude could be misjudged; (b) "rests upright" and the authority
+  count can reject an achievable wrench when authority in some direction is around 1e-5 of the rest; (c) the
+  balance regulator's Riccati iteration has a fixed iteration limit and reports "not available" for a craft that is
+  stabilisable only through a very weak coupling. The clean fix for (a) and (b) is a small exact linear-programming
+  routine (phase-one feasibility) replacing the least-squares formulation; for (c) a stabilisability test before
+  iterating.
+- **Balance mode heading and a rolled target.** Balance mode keeps its own heading, turned only by the yaw keys.
+  After "Hold here" it takes the craft's current nose heading. If the target has been pitched or rolled with the
+  other keys, the ghost's attitude no longer shows what balance mode is aiming for (level, at that heading).
 
 - **The balance regulator is local and untuned.** Its weights (`BALANCE_WEIGHTS` in `src/sim/balance.ts`) were
   chosen once and survive the standard shove on every vehicle that has the mode. Its basin of attraction has not

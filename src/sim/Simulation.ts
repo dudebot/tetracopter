@@ -61,7 +61,8 @@ export const MODES: ControlMode[] = [
         description:
             'A regulator designed from the craft\'s own allocation matrix around level hover (see docs/PHYSICS.md). ' +
             'It sets the rotors directly instead of asking for a wrench, and is allowed to lean in order to move, ' +
-            'as a quadcopter does. It follows the target\'s position and heading and ignores its pitch and roll.',
+            'as a quadcopter does. It follows the target\'s position and the heading set with the yaw keys, and ' +
+            'ignores the target\'s pitch and roll.',
     },
     {
         id: 'manual',
@@ -99,6 +100,11 @@ export class Simulation {
     targetOrientation = Quaternion.identity();
     targetVelocity = Vector3.zero();          // world frame
     targetAngularVelocity = Vector3.zero();   // target frame
+    /**
+     * Heading used by the balance mode, radians about world z. It is advanced by the yaw
+     * input alone, so pitching or rolling the target can never flip it.
+     */
+    targetHeading = 0;
 
     /** Rotor commands in force this step, newtons. */
     commands: number[];
@@ -137,6 +143,7 @@ export class Simulation {
         this.targetOrientation.set(1, 0, 0, 0);
         this.targetVelocity.set(0, 0, 0);
         this.targetAngularVelocity.set(0, 0, 0);
+        this.targetHeading = 0;
         this.commands.fill(0);
         this.manualCommands.fill(0);
         this.requestedWrench.fill(0);
@@ -149,6 +156,9 @@ export class Simulation {
     retarget(): void {
         this.targetPosition.copy(this.position);
         this.targetOrientation.copy(this.orientation);
+        const forward = this.rotate(this.orientation, new Vector3(1, 0, 0));
+        // Heading of the nose, unless the nose points straight up or down, where there is none.
+        if (Math.hypot(forward.x, forward.y) > 1e-6) this.targetHeading = Math.atan2(forward.y, forward.x);
         this.targetVelocity.set(0, 0, 0);
         this.targetAngularVelocity.set(0, 0, 0);
     }
@@ -177,6 +187,7 @@ export class Simulation {
         // Body axes: x forward, y left, z up. Positive pitch (nose up) is a negative rotation about y.
         this.targetAngularVelocity.set(input.roll, -input.pitch, input.yaw).scaleInPlace(TARGET_TURN_RATE);
         this.targetOrientation.integrate(this.targetAngularVelocity, dt);
+        this.targetHeading += input.yaw * TARGET_TURN_RATE * dt;
     }
 
     /** The wrench a wrench-requesting mode asks for, in the body frame. */
@@ -214,15 +225,14 @@ export class Simulation {
     /**
      * Rotor commands from the balance regulator: hover commands minus gain times
      * the state error, with the error measured in the body frame against a level
-     * attitude at the target's heading.
+     * attitude at the target heading.
      */
     private balanceCommands(): number[] {
         const design = this.balance;
         const toBody = this.orientation.conjugate();
         const ep = this.rotate(toBody, this.position.subtract(this.targetPosition));
         const ev = this.rotate(toBody, this.velocity.subtract(this.targetVelocity));
-        const forward = this.rotate(this.targetOrientation, new Vector3(1, 0, 0));
-        const heading = Math.atan2(forward.y, forward.x);
+        const heading = this.targetHeading;
         const level = new Quaternion(Math.cos(heading / 2), 0, 0, Math.sin(heading / 2));
         const e = this.orientation.errorTo(level);  // rotation that would take the body to level, world frame
         const tilt = this.rotate(toBody, new Vector3(-e.x, -e.y, -e.z));
@@ -276,8 +286,8 @@ export class Simulation {
         this.position.addScaledInPlace(this.velocity, dt);
 
         // Rotation, body frame (Euler's equations): I ω' = τ − ω × (I ω), torque held over the step.
-        // Fourth-order Runge-Kutta, so a free spin about unequal inertias neither gains nor loses energy
-        // to the integrator at any rate this simulation reaches.
+        // Fourth-order Runge-Kutta: accurate while the body turns through a small angle per step
+        // (npm run verify, section 9, checks one free-spin case); it degrades at very high spin.
         const o = this.angularVelocity;
         const torque = [w[3], w[4], w[5]];
         const o0 = [o.x, o.y, o.z];

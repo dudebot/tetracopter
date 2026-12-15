@@ -200,6 +200,25 @@ function signFeasible(A: Mat, decomposition: Svd, oneWay: boolean[], w: Vec, flo
     if (Z.length === 0) return P.every(i => u0[i] >= floor - FEASIBILITY_TOLERANCE * (1 + Math.abs(u0[i])));
 
     const k = Z.length;
+    const slack = (i: number) => FEASIBILITY_TOLERANCE * (1 + Math.abs(floor) + Math.abs(u0[i]));
+    if (k === 1) {
+        // One free parameter: u = u0 + c·z. Each one-way rotor confines c to a half-line; intersect them.
+        // Exact, and indifferent to how large c has to be.
+        const z = Z[0];
+        let low = -Infinity, high = Infinity;
+        for (const i of P) {
+            const need = floor - u0[i];
+            if (Math.abs(z[i]) < 1e-12) {
+                if (need > slack(i)) return false;
+            } else if (z[i] > 0) {
+                low = Math.max(low, need / z[i]);
+            } else {
+                high = Math.min(high, need / z[i]);
+            }
+        }
+        return low <= high;
+    }
+
     const M = zeros(P.length, k + P.length);
     P.forEach((i, row) => {
         for (let c = 0; c < k; c++) M[row][c] = Z[c][i];
@@ -210,11 +229,12 @@ function signFeasible(A: Mat, decomposition: Svd, oneWay: boolean[], w: Vec, flo
     const upper = new Array<number>(k + P.length).fill(Infinity);
     const x = solveBoundedLeastSquares(prepareBoundedLeastSquares(M, lower, upper, 1e-14), target);
 
+    // Accept only a u that passes on its own: right wrench, and each one-way rotor at or above its
+    // floor to within a tolerance set by that rotor alone, not by how large the other commands are.
     const u = [...u0];
     for (let c = 0; c < k; c++) for (let i = 0; i < u.length; i++) u[i] += x[c] * Z[c][i];
-    const size = 1 + norm(u);
-    const wrenchOk = norm(matVec(A, u).map((v, i) => v - w[i])) <= FEASIBILITY_TOLERANCE * size * (decomposition.singularValues[0] || 1);
-    const signsOk = P.every(i => u[i] >= floor - FEASIBILITY_TOLERANCE * size);
+    const wrenchOk = norm(matVec(A, u).map((v, i) => v - w[i])) <= FEASIBILITY_TOLERANCE * (1 + norm(u)) * (decomposition.singularValues[0] || 1);
+    const signsOk = P.every(i => u[i] >= floor - slack(i));
     return wrenchOk && signsOk;
 }
 
