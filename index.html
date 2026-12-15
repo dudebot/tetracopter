@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tetracopter: how many rotors does it take?</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1 15 14H1z' fill='none' stroke='%234da3ff' stroke-width='1.5'/%3E%3C/svg%3E">
+    <style>
+        :root {
+            --bg: rgba(12, 14, 18, 0.86);
+            --line: #333a44;
+            --text: #e6e8eb;
+            --dim: #9aa3ad;
+            --good: #4cd97b;
+            --warn: #ffc247;
+            --bad: #ff5c5c;
+            --accent: #4da3ff;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; overflow: hidden; background: #1a1a1a; color: var(--text);
+            font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        }
+        canvas { display: block; }
+        .panel {
+            position: absolute; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+            padding: 10px 12px; overflow-y: auto; max-height: calc(100vh - 20px);
+        }
+        #left { top: 10px; left: 10px; width: 340px; }
+        #right { top: 10px; right: 10px; width: 360px; }
+        #keys { bottom: 10px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 760px); min-width: 300px; padding: 6px 10px; }
+        h1 { font-size: 16px; margin: 0 0 2px; }
+        h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 12px 0 5px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
+        p { margin: 4px 0; }
+        .dim { color: var(--dim); }
+        .lesson { color: var(--dim); margin-bottom: 4px; }
+        button {
+            font: inherit; color: var(--text); background: #232a33; border: 1px solid var(--line); border-radius: 4px;
+            padding: 4px 8px; cursor: pointer;
+        }
+        button:hover { background: #2d3642; }
+        button.active { border-color: var(--accent); background: #1d3552; }
+        button:disabled { opacity: 0.55; cursor: not-allowed; }
+        .choices { display: flex; flex-direction: column; gap: 3px; }
+        .choices button { display: flex; justify-content: space-between; align-items: center; gap: 6px; text-align: left; width: 100%; }
+        .row { display: flex; gap: 4px; flex-wrap: wrap; }
+        .row button { flex: 1; }
+        .chip { font-size: 10px; padding: 1px 5px; border-radius: 8px; border: 1px solid var(--line); white-space: nowrap; color: var(--dim); }
+        .chip.good { color: var(--good); border-color: var(--good); }
+        .chip.warn { color: var(--warn); border-color: var(--warn); }
+        .chip.bad { color: var(--bad); border-color: var(--bad); }
+        .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+        #explain p { margin: 6px 0; }
+        #verdict { border-left: 3px solid var(--line); padding-left: 8px; margin-top: 6px; }
+        #verdict.good { border-color: var(--good); } #verdict.warn { border-color: var(--warn); } #verdict.bad { border-color: var(--bad); }
+        table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+        td, th { padding: 1px 4px; text-align: right; font-weight: normal; }
+        th { color: var(--dim); }
+        td:first-child, th:first-child { text-align: left; color: var(--dim); }
+        #matrix { font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; }
+        #matrix td.zero { color: #556; }
+        .facts td { text-align: left; }
+        .facts td:first-child { white-space: nowrap; padding-right: 8px; }
+        #axes { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; margin-top: 4px; }
+        #axes div { text-align: center; border: 1px solid var(--line); border-radius: 3px; padding: 1px 0; font-size: 11px; }
+        #axes .yes { color: var(--good); border-color: #2c6b43; }
+        #axes .no { color: var(--bad); border-color: #7a3030; text-decoration: line-through; }
+        .rotor { display: grid; grid-template-columns: 30px 1fr 52px 62px; gap: 6px; align-items: center; }
+        .rotor input { width: 100%; margin: 0; }
+        .rotor .state { font-size: 10px; }
+        .rotor.limit .value, .rotor.limit .state { color: var(--bad); }
+        .rotor.floor .state { color: var(--warn); }
+        #wrench td.short { color: var(--bad); }
+        #warning { color: var(--warn); min-height: 1.4em; }
+        #keys table td { text-align: left; padding: 0 6px; }
+        #keys td:first-child { color: var(--text); white-space: nowrap; font-weight: 600; }
+        details summary { cursor: pointer; color: var(--dim); }
+        a { color: var(--accent); }
+        @media (max-width: 1100px) { #keys { display: none; } #right { width: 300px; } #left { width: 290px; } }
+        @media (max-width: 720px) { #right { display: none; } }
+    </style>
+  <script type="module" crossorigin src="/tetracopter/assets/index-nC3yV1QM.js"></script>
+</head>
+<body>
+    <div id="left" class="panel">
+        <h1>Tetracopter</h1>
+        <div class="lesson" id="lesson"></div>
+
+        <h2>Vehicle</h2>
+        <div class="choices" id="vehicles"></div>
+
+        <h2>Rotor type</h2>
+        <div class="row" id="overrides"></div>
+
+        <h2>Controller</h2>
+        <div class="choices" id="modes"></div>
+
+        <div class="row" style="margin-top:8px" id="commands"></div>
+
+        <h2>What is going on</h2>
+        <div id="explain"></div>
+        <p class="dim"><a href="https://github.com/dudebot/tetracopter/blob/main/docs/PHYSICS.md">The working</a> ·
+            <a href="https://github.com/dudebot/tetracopter">source</a></p>
+    </div>
+
+    <div id="right" class="panel">
+        <h2 style="margin-top:0">Allocation matrix <span class="dim" id="matrixSize"></span></h2>
+        <table id="matrix"></table>
+        <table class="facts" id="facts"></table>
+        <div id="axes"></div>
+
+        <h2>Now</h2>
+        <table class="facts" id="live"></table>
+        <div id="warning"></div>
+
+        <h2>Wrench: asked for and delivered</h2>
+        <table id="wrench"></table>
+
+        <h2>Rotor thrust <span class="dim" id="rotorHint"></span></h2>
+        <div id="rotors"></div>
+    </div>
+
+    <div id="keys" class="panel">
+        <details open>
+            <summary>Keys</summary>
+            <table id="keymap"></table>
+        </details>
+    </div>
+
+</body>
+</html>
